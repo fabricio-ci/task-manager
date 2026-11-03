@@ -1,0 +1,26 @@
+max_paralelo = 2
+modo_padrao = "manual"               # manual | auto
+poll_op_min = 10
+poll_merge_min = 5
+worktree_root = "{repo_parent}"      # {repo_parent} = pasta pai do repositorio
+branch_pattern = "feat/{id}-{slug}"
+
+[status]
+em_andamento = "Em andamento"
+desenvolvido = "Desenvolvido"
+liberam_dependentes = []             # ex.: ["Testado"]
+
+# Um bloco por projeto do OpenProject (chave = identifier). Mais facil pela tela /config.
+# [projetos.meu-projeto]
+# path = "C:/Projetos/meu-projeto"
+# base = "main"
+# host = "gitlab"                    # gitlab | github | plain
+# remote_project = "grupo/meu-projeto"
+# mr_via = ""                        # vazio = padrao do host (gitlab: push_options, github: gh)
+# prompt = ""                        # vazio = prompts/implementar.md
+# permission_mode = "acceptEdits"
+# allowed_tools = ["Read", "Grep", "Glob", "Edit", "Write", "Bash"]
+
+[hosts.gitlab]
+url = ""                             # ex.: http://gitlab.empresa
+token_env = "GITLAB_TOKEN"           # opcional; sem token o merge e detectado via git

@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block title %}Configuração · Task Manager{% endblock %}
+{% block content %}
+<h1>Configuração</h1>
+
+<section class="panel">
+  <h2>Projetos</h2>
+  <p class="muted small">Cada projeto do OpenProject aponta para um repositório local. O Task Manager só importa tasks dos projetos listados aqui.</p>
+  {% if op_error %}<p class="badge alert">{{ op_error }}</p>{% endif %}
+
+  {% for key, p in projetos.items() %}
+  <form method="post" action="/config/projeto" class="project-form">
+    <input type="hidden" name="key" value="{{ key }}">
+    <h3>{{ key }}</h3>
+    <div class="fields">
+      <label>Repositório <input name="path" value="{{ p.path }}" required></label>
+      <label>Branch base <input name="base" value="{{ p.base }}"></label>
+      <label>Host
+        <select name="host">
+          {% for h in ['gitlab', 'github', 'plain'] %}<option {{ 'selected' if p.host == h }}>{{ h }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Projeto no host <input name="remote_project" value="{{ p.remote_project }}" placeholder="grupo/repo"></label>
+      <label>Abrir MR/PR via
+        <select name="mr_via">
+          <option value="" {{ 'selected' if not p.mr_via }}>padrão do host</option>
+          {% for v in ['push_options', 'glab', 'gh', 'nenhum'] %}<option {{ 'selected' if p.mr_via == v }}>{{ v }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Prompt (template) <input name="prompt" value="{{ p.prompt }}" placeholder="prompts/implementar.md"></label>
+      <label>Permission mode
+        <select name="permission_mode">
+          {% for m in ['acceptEdits', 'default', 'bypassPermissions'] %}<option {{ 'selected' if p.permission_mode == m }}>{{ m }}</option>{% endfor %}
+        </select>
+      </label>
+      <label class="wide">Ferramentas permitidas (vírgula) <input name="allowed_tools" value="{{ p.allowed_tools|join(', ') }}"></label>
+    </div>
+    <div class="actions">
+      <button class="primary">Salvar</button>
+      <button name="detectar" value="1" class="ghost" title="Relê host, projeto e branch base do git remote">Redetectar do git</button>
+      <button formaction="/config/projeto/{{ key }}/remover" class="ghost danger-text" onclick="return confirm('Remover {{ key }} do Task Manager?')">Remover</button>
+    </div>
+  </form>
+  {% else %}
+  <p class="muted">Nenhum projeto configurado ainda.</p>
+  {% endfor %}
+
+  <div class="grid2">
+    <form method="post" action="/config/projeto" class="panel sub">
+      <h3>Adicionar projeto</h3>
+      <label>Projeto do OpenProject
+        <select name="key" required>
+          {% for p in unmapped %}<option value="{{ p.identifier }}">{{ p.identifier }} — {{ p.name }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Pasta do repositório <input name="path" placeholder="C:/Projetos/meu-repo" required></label>
+      <input type="hidden" name="detectar" value="1">
+      <button class="primary">Adicionar (detecta host e branch)</button>
+    </form>
+    <form method="post" action="/config/descobrir" class="panel sub">
+      <h3>Descobrir repositórios</h3>
+      <p class="muted small">Procura, dentro da pasta, repositórios git com o mesmo nome do identifier de um projeto do OpenProject.</p>
+      <label>Pasta raiz <input name="raiz" placeholder="C:/Projetos" required></label>
+      <button>Descobrir</button>
+    </form>
+  </div>
+</section>
+
+<form method="post" action="/config" class="panel">
+  <h2>Geral</h2>
+  <div class="fields">
+    <label>Tasks em paralelo <input name="max_paralelo" type="number" min="1" value="{{ cfg.max_paralelo }}"></label>
+    <label>Disparo padrão
+      <select name="modo_padrao">
+        <option value="manual" {{ 'selected' if cfg.modo_padrao == 'manual' }}>manual</option>
+        <option value="auto" {{ 'selected' if cfg.modo_padrao == 'auto' }}>automático</option>
+      </select>
+    </label>
+    <label>Sync OpenProject (min) <input name="poll_op_min" type="number" min="1" value="{{ cfg.poll_op_min }}"></label>
+    <label>Checar merge (min) <input name="poll_merge_min" type="number" min="1" value="{{ cfg.poll_merge_min }}"></label>
+    <label>Pasta dos worktrees <input name="worktree_root" value="{{ cfg.worktree_root }}" title="{repo_parent} = pasta pai do repo"></label>
+    <label>Padrão de branch <input name="branch_pattern" value="{{ cfg.branch_pattern }}" title="{id} e {slug}"></label>
+    <label>Status "em andamento" <input name="em_andamento" value="{{ cfg.status.em_andamento }}"></label>
+    <label>Status "desenvolvido" <input name="desenvolvido" value="{{ cfg.status.desenvolvido }}"></label>
+    <label class="wide">Status que liberam dependentes fora do app (além dos fechados) <input name="liberam_dependentes" value="{{ cfg.status.liberam_dependentes|join(', ') }}"></label>
+    <label>GitLab URL <input name="gitlab_url" value="{{ cfg.hosts.gitlab.url }}" placeholder="http://gitlab.empresa"></label>
+    <label>Variável do token GitLab <input name="gitlab_token_env" value="{{ cfg.hosts.gitlab.token_env }}"></label>
+  </div>
+  <button class="primary">Salvar</button>
+</form>
+
+{% if events %}
+<section class="panel">
+  <h2>Mensagens</h2>
+  <ul class="timeline">{% for e in events %}<li class="ev ev-{{ e.kind }}"><time>{{ e.at[5:16]|replace('T', ' ') }}</time> {{ e.msg }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,186 @@
+{% extends "base.html" %}
+{% block title %}#{{ t.op_id }} · Task Manager{% endblock %}
+{% block content %}
+<article class="detail">
+  <header class="detail-head">
+    <div>
+      <p class="muted">{{ t.project }} · {{ t.priority }} · OpenProject: {{ t.op_status }} · Responsável: {{ t.assignee or 'ninguém' }}</p>
+      <h1>#{{ t.op_id }} {{ t.subject }}</h1>
+      <p>
+        <span class="badge state-{{ t.state }}">{{ t.state|replace('_', ' ') }}</span>
+        {% if t.grupo_de %}<a class="badge" href="/task/{{ t.grupo_de }}">no grupo de #{{ t.grupo_de }}</a>
+        {% elif grupo|length > 1 %}<span class="badge">líder de grupo · {{ grupo|length }} tasks</span>{% endif %}
+        {% if lead.state == 'fila' %}
+          {% if lead.block_reason %}<span class="badge blocked">{{ lead.block_reason }}</span>
+          {% else %}<span class="badge ok">liberada</span>{% endif %}
+        {% endif %}
+        {% if lead.alert %}<span class="badge alert">{{ lead.alert }}</span>{% endif %}
+      </p>
+    </div>
+    <div class="links">
+      {% set opl = op_link(t.op_id) %}{% if opl %}<a class="btn" href="{{ opl }}" target="_blank" rel="noopener">Abrir no OpenProject</a>{% endif %}
+      {% if t.mr_url %}<a class="btn" href="{{ t.mr_url }}" target="_blank" rel="noopener">Ver MR</a>{% endif %}
+    </div>
+  </header>
+
+  <section class="panel actions-panel">
+    {% if lead.state == 'backlog' %}
+      <form method="post" action="/task/{{ lead.op_id }}/fila"><button class="primary">Colocar na fila</button></form>
+    {% endif %}
+    {% if lead.state == 'fila' and not lead.block_reason %}
+      <form method="post" action="/task/{{ lead.op_id }}/executar"><button class="primary" name="kind" value="agente">▶ Executar agente</button></form>
+      <form method="post" action="/task/{{ lead.op_id }}/executar"><button name="kind" value="terminal">Preparar para o terminal</button></form>
+    {% endif %}
+    {% if lead.state in ('fila', 'falhou') %}
+      <form method="post" action="/task/{{ lead.op_id }}/backlog"><button class="ghost">Voltar ao backlog</button></form>
+    {% endif %}
+    {% if lead.state == 'falhou' %}
+      <form method="post" action="/task/{{ lead.op_id }}/retentar"><button>Devolver para a fila</button></form>
+    {% endif %}
+    {% if lead.state == 'executando' %}
+      <form method="post" action="/task/{{ lead.op_id }}/cancelar" onsubmit="return confirm('Cancelar a execução da #{{ lead.op_id }}?')"><button class="danger">{{ 'Cancelar agente' if live else 'Desistir (voltar como falhou)' }}</button></form>
+    {% endif %}
+    {% if lead.state in ('executando', 'falhou') %}
+      <form method="post" action="/task/{{ lead.op_id }}/mr-aberto" class="inline">
+        <input name="mr_url" placeholder="URL do MR (opcional)">
+        <button>Marcar MR aberto</button>
+      </form>
+    {% endif %}
+    {% if lead.alert %}
+      <form method="post" action="/task/{{ lead.op_id }}/alerta/limpar"><button>Ciente do alerta</button></form>
+    {% endif %}
+    {% if lead.worktree_path and lead.state in ('mergeada', 'falhou', 'fechada') %}
+      <form method="post" action="/task/{{ lead.op_id }}/worktree/remover"><button class="ghost">Remover worktree</button></form>
+    {% endif %}
+    <form method="post" action="/task/{{ lead.op_id }}/modo" class="inline">
+      <label>Disparo
+        <select name="modo" onchange="this.form.submit()">
+          <option value="" {{ 'selected' if not lead.dispatch_mode }}>padrão ({{ cfg.modo_padrao }})</option>
+          <option value="manual" {{ 'selected' if lead.dispatch_mode == 'manual' }}>manual</option>
+          <option value="auto" {{ 'selected' if lead.dispatch_mode == 'auto' }}>automático</option>
+        </select>
+      </label>
+    </form>
+  </section>
+
+  <section class="panel">
+    <h2>Grupo <span class="muted small">(mesmo branch e mesmo MR)</span></h2>
+    {% if grupo|length > 1 %}
+      <p class="muted small">Estas tasks são implementadas juntas, numa execução só: fila, execução e MR são do grupo,
+        e as ações acima valem para todas. Áreas e dependências são a soma das de cada uma.</p>
+      <ul class="dep-list">
+      {% for g in grupo %}
+        <li>{% if loop.first %}<span class="badge ok">líder</span>{% endif %}
+          {% if g.op_id == t.op_id %}<strong>#{{ g.op_id }}</strong>{% else %}<a href="/task/{{ g.op_id }}">#{{ g.op_id }}</a>{% endif %} {{ g.subject }}
+          {% if g.assignee %}<span class="muted small">· {{ g.assignee }}</span>{% endif %}
+          {% if not loop.first and lead.state in ('backlog', 'fila', 'falhou') %}
+          <form method="post" action="/task/{{ g.op_id }}/grupo/sair" class="inline"><button class="ghost tiny" title="tirar do grupo">×</button></form>
+          {% endif %}
+        </li>
+      {% endfor %}
+      </ul>
+      {% if lead.state in ('backlog', 'fila', 'falhou') %}
+      <form method="post" action="/task/{{ lead.op_id }}/grupo/sair" class="inline" onsubmit="return confirm('Desfazer o grupo de #{{ lead.op_id }}? Cada task volta a ter branch e MR próprios.')"><button class="ghost">Desfazer grupo</button></form>
+      {% endif %}
+    {% else %}
+      <p class="muted small">Task avulsa: branch e MR próprios.</p>
+    {% endif %}
+    {% if lead.state in ('backlog', 'fila', 'falhou') and not t.grupo_de %}
+    <form method="post" action="/task/{{ t.op_id }}/grupo" class="inline">
+      <label>Implementar junto com #<input name="com" type="number" min="1" required class="narrow"></label>
+      <button>Agrupar</button>
+    </form>
+    <p class="muted small">Esta task{{ ' e o grupo dela' if grupo|length > 1 }} entra no grupo da task informada (mesmo projeto).</p>
+    {% endif %}
+  </section>
+
+  {% if last_run and last_run.kind == 'terminal' and lead.state == 'executando' %}
+  <section class="panel">
+    <h2>Rodar no seu terminal (PowerShell)</h2>
+    <pre class="cmd" id="cmd">{{ last_run.result }}</pre>
+    <button onclick="navigator.clipboard.writeText(document.getElementById('cmd').innerText)">Copiar comando</button>
+    <p class="muted small">Quando o MR for aberto, o Task Manager detecta sozinho e move a task para "MR aberto".</p>
+  </section>
+  {% endif %}
+
+  <div class="grid2">
+    <section class="panel">
+      <h2>Áreas de código
+        {% if t.areas_status == 'estimando' %}<span class="muted small">estimando…</span>{% endif %}
+      </h2>
+      <p class="muted small">Duas tasks do mesmo projeto não rodam juntas se uma área contiver a outra. <code>*</code> = repo inteiro.</p>
+      <ul class="area-list">
+      {% for a in areas %}
+        <li><code class="chip chip-{{ a.origem }}">{{ a.path }}</code>
+          <span class="muted small">{{ a.origem }}{% if a.nota %} · {{ a.nota }}{% endif %}</span>
+          <form method="post" action="/task/{{ t.op_id }}/areas/{{ a.id }}/remover" class="inline"><button class="ghost tiny" title="remover">×</button></form>
+        </li>
+      {% else %}
+        <li class="muted">nenhuma área definida</li>
+      {% endfor %}
+      </ul>
+      <form method="post" action="/task/{{ t.op_id }}/areas" class="inline">
+        <input name="path" placeholder="ex.: auth/, front/src/pages/X/" required>
+        <button>Adicionar</button>
+      </form>
+      <form method="post" action="/task/{{ t.op_id }}/areas/estimar" class="inline">
+        <button class="ghost">Reestimar com Claude</button>
+      </form>
+    </section>
+
+    <section class="panel">
+      <h2>Dependências <span class="muted small">(relações no OpenProject)</span></h2>
+      <ul class="dep-list">
+      {% for d in deps %}
+        {% set ok = (d.dep_state in ('mergeada', 'fechada')) if d.dep_state else d.satisfeito_op %}
+        <li><span class="badge {{ 'ok' if ok else 'blocked' }}">{{ 'cumprida' if ok else 'pendente' }}</span>
+          <a href="/task/{{ d.depende_de }}">#{{ d.depende_de }}</a> {{ d.subject }}
+          {% if d.dep_state %}<span class="muted small">({{ d.dep_state|replace('_', ' ') }})</span>
+          {% else %}<span class="muted small">(fora do Task Manager)</span>{% endif %}
+          <form method="post" action="/task/{{ t.op_id }}/deps/{{ d.depende_de }}/remover" class="inline"><button class="ghost tiny" title="remover relação">×</button></form>
+        </li>
+      {% else %}
+        <li class="muted">sem dependências</li>
+      {% endfor %}
+      </ul>
+      <form method="post" action="/task/{{ t.op_id }}/deps" class="inline">
+        <label>Só depois de #<input name="depende_de" type="number" min="1" required class="narrow"></label>
+        <button>Adicionar</button>
+      </form>
+      {% if dependentes %}
+      <p class="muted small">Esperam por esta: {% for d in dependentes %}<a href="/task/{{ d.task_id }}">#{{ d.task_id }}</a>{{ ', ' if not loop.last }}{% endfor %}</p>
+      {% endif %}
+    </section>
+  </div>
+
+  <section class="panel">
+    <h2>Execução do agente {% if live %}<span class="badge ok">rodando</span>{% endif %}</h2>
+    {% if last_run and last_run.kind == 'agente' %}
+      <p class="muted small">Sessão <code>{{ last_run.session_id }}</code>
+        {% if last_run.cost_usd %} · US$ {{ '%.2f'|format(last_run.cost_usd) }}{% endif %}
+        {% if t.worktree_path %} · worktree <code>{{ t.worktree_path }}</code>{% endif %}</p>
+      {% if not live and t.worktree_path %}
+      <p class="muted small">Retomar no terminal: <code>cd "{{ t.worktree_path }}"; claude --resume {{ last_run.session_id }}</code></p>
+      {% endif %}
+      <pre id="log" class="log" data-src="/task/{{ t.op_id }}/log/stream"></pre>
+    {% else %}
+      <p class="muted">Ainda não houve execução do agente.</p>
+    {% endif %}
+  </section>
+
+  <div class="grid2">
+    <section class="panel">
+      <h2>Descrição</h2>
+      <div class="desc">{{ t.description or '(sem descrição)' }}</div>
+    </section>
+    <section class="panel">
+      <h2>Linha do tempo</h2>
+      <ul class="timeline">
+      {% for e in events %}
+        <li class="ev ev-{{ e.kind }}"><time>{{ e.at[5:16]|replace('T', ' ') }}</time> {{ e.msg }}</li>
+      {% endfor %}
+      </ul>
+    </section>
+  </div>
+</article>
+{% endblock %}

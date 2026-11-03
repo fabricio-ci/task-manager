@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="toolbar">
+  <form method="post" action="/sync"><button>Sincronizar OpenProject</button></form>
+  <form method="post" action="/modo" class="mode">
+    <span>Disparo:</span>
+    <button name="modo" value="manual" class="{{ 'on' if cfg.modo_padrao == 'manual' }}">Manual</button>
+    <button name="modo" value="auto" class="{{ 'on' if cfg.modo_padrao == 'auto' }}">Automático</button>
+  </form>
+  <form method="post" action="/grupo" id="grupo-form" class="mode">
+    <input type="hidden" name="ids">
+    <button disabled title="Marque 2 ou mais cards (backlog, fila ou falhou) do mesmo projeto: viram um grupo, com um branch e um MR só">Agrupar selecionadas (<span>0</span>)</button>
+  </form>
+  <span class="muted">Executando <b>{{ running }}</b> de {{ cfg.max_paralelo }}</span>
+</section>
+
+{% if unmapped %}
+<p class="notice">Nenhum projeto configurado. Vá em <a href="/config">Configuração</a> e aponte o repositório de cada projeto do OpenProject.</p>
+{% endif %}
+
+<div id="board" hx-get="/partials/board" hx-trigger="every 10s" hx-swap="innerHTML">
+  {% include "_board.html" %}
+</div>
+{% endblock %}

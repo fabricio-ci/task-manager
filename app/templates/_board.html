@@ -1,0 +1,80 @@
+<div class="columns">
+{% for key, label in columns %}
+  <section class="col col-{{ key }}">
+    <h2>{{ label }} <span class="count">{{ cols[key]|length }}</span></h2>
+    <ol class="cards" {% if key == 'fila' %}id="fila-list"{% endif %}>
+    {% for t in cols[key] %}
+      <li class="card{% if t.alert %} has-alert{% endif %}" data-id="{{ t.op_id }}">
+        <div class="card-head">
+          {% if key in ('backlog', 'fila', 'falhou') %}<input type="checkbox" class="sel" value="{{ t.op_id }}" title="Selecionar para implementar junto (mesmo MR)">{% endif %}
+          <a class="id" href="/task/{{ t.op_id }}">#{{ t.op_id }}</a>
+          <span class="proj">{{ t.project }}</span>
+          {% if t.priority %}<span class="prio prio-{{ t.priority|lower }}">{{ t.priority }}</span>{% endif %}
+        </div>
+        <a class="subject" href="/task/{{ t.op_id }}">{{ t.subject }}</a>
+        <p class="owner{{ ' none' if not t.assignee }}">{{ t.assignee or 'sem responsável' }}</p>
+        {% if t.membros %}
+        <ul class="grupo" title="Implementadas junto: mesmo branch e mesmo MR">
+          {% for m in t.membros %}<li><a href="/task/{{ m.op_id }}">+ #{{ m.op_id }}</a> {{ m.subject }}{% if m.assignee and m.assignee != t.assignee %} <span class="muted">· {{ m.assignee }}</span>{% endif %}
+            {% if key in ('backlog', 'fila', 'falhou') %}<form method="post" action="/task/{{ m.op_id }}/grupo/sair" class="inline"><button class="ghost tiny" title="Tirar #{{ m.op_id }} do grupo">×</button></form>{% endif %}
+          </li>{% endfor %}
+        </ul>
+        {% if key in ('backlog', 'fila', 'falhou') %}
+        <form method="post" action="/task/{{ t.op_id }}/grupo/sair" onsubmit="return confirm('Desfazer o grupo de #{{ t.op_id }}? Cada task volta a ter branch e MR próprios.')"><button class="ghost tiny">Desfazer grupo</button></form>
+        {% endif %}
+        {% endif %}
+
+        {% if key == 'fila' %}
+          {% if t.block_reason %}<p class="badge blocked">{{ t.block_reason }}</p>
+          {% else %}<p class="badge ok">liberada · {{ t.modo }}</p>{% endif %}
+          {% if t.areas_status == 'estimando' %}<p class="muted small">estimando áreas…</p>{% endif %}
+        {% endif %}
+        {% if t.alert %}<p class="badge alert">{{ t.alert }}</p>{% endif %}
+        {% if t.state == 'falhou' and t.last_error %}<p class="badge blocked">{{ t.last_error }}</p>{% endif %}
+
+        {% if t.areas and key in ('fila', 'executando', 'mr_aberto') %}
+        <div class="chips">
+          {% for a in t.areas[:5] %}<code class="chip chip-{{ a.origem }}">{{ a.path }}</code>{% endfor %}
+          {% if t.areas|length > 5 %}<span class="muted small">+{{ t.areas|length - 5 }}</span>{% endif %}
+        </div>
+        {% endif %}
+
+        <div class="actions">
+        {% if key == 'backlog' %}
+          <form method="post" action="/task/{{ t.op_id }}/fila"><button>→ Fila</button></form>
+        {% elif key == 'fila' %}
+          {% if not t.block_reason %}
+          <form method="post" action="/task/{{ t.op_id }}/executar"><button class="primary" name="kind" value="agente">▶ Agente</button></form>
+          <form method="post" action="/task/{{ t.op_id }}/executar"><button name="kind" value="terminal" title="Cria o worktree e move o card; você roda o Claude no seu terminal">Terminal</button></form>
+          {% endif %}
+          <form method="post" action="/task/{{ t.op_id }}/backlog"><button class="ghost">← Backlog</button></form>
+        {% elif key == 'executando' %}
+          <a class="btn" href="/task/{{ t.op_id }}">Acompanhar</a>
+        {% elif key == 'mr_aberto' %}
+          {% if t.mr_url %}<a class="btn" href="{{ t.mr_url }}" target="_blank" rel="noopener">Ver MR</a>{% else %}<span class="muted small">branch publicado</span>{% endif %}
+        {% elif key == 'falhou' %}
+          <form method="post" action="/task/{{ t.op_id }}/retentar"><button>↺ Fila</button></form>
+          <a class="btn ghost" href="/task/{{ t.op_id }}">Detalhes</a>
+        {% elif key == 'mergeada' %}
+          <span class="muted small">{{ (t.merged_at or '')[:16]|replace('T', ' ') }}</span>
+          {% if t.worktree_path %}<form method="post" action="/task/{{ t.op_id }}/worktree/remover"><button class="ghost">Limpar worktree</button></form>{% endif %}
+        {% endif %}
+        </div>
+      </li>
+    {% else %}
+      <li class="empty">—</li>
+    {% endfor %}
+    </ol>
+  </section>
+{% endfor %}
+</div>
+
+<section class="events">
+  <h3>Atividade recente</h3>
+  <ul>
+  {% for e in events %}
+    <li class="ev ev-{{ e.kind }}"><time>{{ e.at[11:16] }}</time>
+      {% if e.task_id %}<a href="/task/{{ e.task_id }}">#{{ e.task_id }}</a>{% endif %} {{ e.msg }}</li>
+  {% endfor %}
+  </ul>
+</section>

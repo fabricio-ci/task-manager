@@ -1,0 +1,5 @@
+.venv/
+__pycache__/
+data/
+task-manager.toml
+.pytest_cache/
