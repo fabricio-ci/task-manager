@@ -1,5 +1,8 @@
 """Helpers de git usados pelo runner, pela descoberta de repos e pelos hosts."""
+import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import unicodedata
@@ -91,3 +94,93 @@ def changed_files(worktree, base):
             path = path.split(" -> ", 1)[1]
         files.add(path.strip('"'))
     return sorted(files)
+
+
+# --- pastas do repo principal reaproveitadas no worktree -----------------------
+# ATENCAO: `git worktree remove` segue a junction e apaga o conteudo da pasta ORIGINAL
+# (visto no Git for Windows 2.49). Por isso todo link e desfeito antes de remover.
+
+def is_link(path):
+    """Symlink ou junction (no Windows, qualquer reparse point)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode) or bool(
+        getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+def _safe_rel(rel):
+    rel = str(rel).strip().replace("\\", "/").strip("/")
+    parts = rel.split("/")
+    if not rel or ":" in rel or any(part in ("", ".", "..", ".git") for part in parts):
+        return None
+    return rel
+
+
+def link_shared(repo, worktree, rels):
+    """Para cada caminho relativo que existe no repo e nao existe no worktree: pasta vira
+    link (junction no Windows, symlink fora dele) e arquivo e copiado. Devolve
+    (pastas ligadas, arquivos copiados, erros)."""
+    linked, copied, errors = [], [], []
+    for raw in rels or []:
+        rel = _safe_rel(raw)
+        if not rel:
+            errors.append(f"{raw}: caminho invalido")
+            continue
+        src, dst = Path(repo) / rel, Path(worktree) / rel
+        if not src.exists() or os.path.lexists(dst):
+            continue                # nada a reaproveitar, ou o git ja trouxe (versionado)
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if src.is_dir():
+                if sys.platform == "win32":
+                    import _winapi
+                    _winapi.CreateJunction(str(src.resolve()), str(dst))
+                else:
+                    os.symlink(src.resolve(), dst, target_is_directory=True)
+                linked.append(rel)
+            else:
+                shutil.copy2(src, dst)
+                copied.append(rel)
+        except OSError as exc:
+            errors.append(f"{rel}: {exc}")
+    return linked, copied, errors
+
+
+def unlink_shared(worktree, rels):
+    """Desfaz os links (so o link; a pasta original fica intacta). GitError se algum
+    continuar la: o worktree nao pode ser removido assim."""
+    for raw in rels or []:
+        rel = _safe_rel(raw)
+        if not rel:
+            continue
+        path = Path(worktree) / rel
+        if not is_link(path):
+            continue
+        try:
+            os.unlink(path)
+        except OSError:
+            try:
+                os.rmdir(path)      # junction: rmdir remove so o link
+            except OSError:
+                pass
+        if is_link(path):
+            raise GitError(f"nao consegui desfazer o link {path}: remova so o link "
+                           "(rmdir, sem /s) antes de remover o worktree")
+
+
+def merge_conflicts(repo, base, branch):
+    """Arquivos que conflitam ao mergear origin/<branch> em origin/<base>, sem tocar em
+    nenhum worktree (`git merge-tree`, git >= 2.38). [] = sem conflito; None = nao deu
+    para saber (branch nao publicado, git antigo)."""
+    git(repo, "fetch", "origin", base, branch, "--quiet", check=False, timeout=180)
+    proc = subprocess.run(
+        ["git", "merge-tree", "--write-tree", "--name-only", "--no-messages",
+         f"origin/{base}", f"origin/{branch}"], cwd=repo, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=120, creationflags=NO_WINDOW)
+    if proc.returncode == 0:
+        return []
+    if proc.returncode != 1:
+        return None
+    return [line.strip() for line in proc.stdout.splitlines()[1:] if line.strip()]

@@ -2,13 +2,25 @@ max_paralelo = 2
 modo_padrao = "manual"               # manual | auto
 poll_op_min = 10
 poll_merge_min = 5
+timeout_min = 90                     # tempo maximo de cada execucao do agente (0 = sem limite)
+max_custo_usd = 20                   # custo maximo de cada execucao, em US$ (0 = sem limite)
+trava_areas = true                   # barra o agente ao editar arquivo da area de outra task ativa
+silencio_min = 20                    # agente sem emitir evento por esse tempo e encerrado (0 = sem limite)
 worktree_root = "{repo_parent}"      # {repo_parent} = pasta pai do repositorio
 branch_pattern = "feat/{id}-{slug}"
+
+[modelos]                            # alias (opus, sonnet, haiku...) ou id; vazio = padrao do Claude Code
+implementar = ""
+pedido = ""                          # pedido ao agente / correcao de pipeline
+areas = ""                           # estimativa de areas (somente leitura)
+console = ""                         # conversa do Console (somente leitura)
+revisor = ""                         # revisor independente (somente leitura)
 
 [status]
 em_andamento = "Em andamento"
 desenvolvido = "Desenvolvido"
 liberam_dependentes = []             # ex.: ["Testado"]
+fora_backlog = ["Desenvolvido", "Em testes", "Testado", "Fechado"]  # nao importados no backlog
 
 # Um bloco por projeto do OpenProject (chave = identifier). Mais facil pela tela /config.
 # [projetos.meu-projeto]
@@ -20,6 +32,14 @@ liberam_dependentes = []             # ex.: ["Testado"]
 # prompt = ""                        # vazio = prompts/implementar.md
 # permission_mode = "acceptEdits"
 # allowed_tools = ["Read", "Grep", "Glob", "Edit", "Write", "Bash"]
+# check_cmd = ""                     # ex.: "python -m pytest -q"; roda no worktree depois do agente
+# check_timeout_min = 15
+# pipeline_auto = false              # pipeline do MR falhou: retoma o agente sozinho
+# pipeline_tentativas = 2            # e para antes se a mesma falha voltar
+# revisor = false                    # agente somente leitura confere a entrega antes do MR
+# revisor_rodadas = 1                # vezes que os achados graves voltam ao agente
+# worktree_links = []                # ex.: ["node_modules", ".env"]: pasta vira link, arquivo e copiado
+# check_tentativas = 2               # vezes que a saida da verificacao volta ao agente
 
 [hosts.gitlab]
 url = ""                             # ex.: http://gitlab.empresa

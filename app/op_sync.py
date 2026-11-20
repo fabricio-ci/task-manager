@@ -3,7 +3,7 @@ from . import config, db, op
 
 # Estados em que a task ja saiu das maos do OP-sync: nao sao rebaixados
 # para 'fechada' se o card mudar de status por fora.
-KEEP_STATES = ("executando", "mr_aberto", "mergeada")
+KEEP_STATES = ("executando", "aguardando", "mr_aberto", "mergeada")
 
 
 def sync():
@@ -18,7 +18,7 @@ def sync():
         except op.OpError as exc:
             summary["erros"].append(f"{key}: {exc}")
             continue
-        _upsert_project(key, wps, summary)
+        _upsert_project(key, wps, summary, _fora_backlog(cfg))
 
     pending = db.query("SELECT op_id FROM task WHERE state NOT IN ('mergeada', 'fechada')")
     _sync_dependencies([t["op_id"] for t in pending], done, summary)
@@ -30,12 +30,21 @@ def sync():
     return summary
 
 
-def _upsert_project(key, wps, summary):
+def _fora_backlog(cfg):
+    return {s.casefold() for s in cfg["status"].get("fora_backlog") or []}
+
+
+def _upsert_project(key, wps, summary, fora_backlog=frozenset()):
     seen = set()
+    fora = {}   # op_id -> status do OP que tira a task do backlog
     with db.tx() as conn:
         next_pos = conn.execute("SELECT COALESCE(MAX(queue_pos), 0) + 1 FROM task").fetchone()[0]
         for wp in wps:
             wid = wp["id"]
+            status = wp["_links"]["status"]["title"]
+            if status.casefold() in fora_backlog:
+                fora[wid] = status
+                continue
             seen.add(wid)
             fields = {
                 "project": key,
@@ -61,7 +70,8 @@ def _upsert_project(key, wps, summary):
                 db.update_task(conn, wid, **fields)
                 summary["atualizadas"] += 1
 
-        placeholders = ",".join("?" * len(seen)) or "NULL"
+        # NOT IN (NULL) nunca e verdadeiro: sem tasks abertas, compara com -1
+        placeholders = ",".join("?" * len(seen)) or "-1"
         gone = conn.execute(
             f"SELECT op_id FROM task WHERE project = ? AND op_id NOT IN ({placeholders}) "
             f"AND state NOT IN ('fechada', {','.join('?' * len(KEEP_STATES))})",
@@ -70,7 +80,9 @@ def _upsert_project(key, wps, summary):
             # fechada no OP sai do grupo; se era o lider, o proximo membro assume
             conn.execute("UPDATE task SET grupo_de = NULL WHERE op_id = ?", (row["op_id"],))
             db.promote_member(conn, row["op_id"])
-            db.set_state(conn, row["op_id"], "fechada", "fechada no OpenProject")
+            motivo = (f"status '{fora[row['op_id']]}' no OpenProject" if row["op_id"] in fora
+                      else "fechada no OpenProject")
+            db.set_state(conn, row["op_id"], "fechada", motivo)
             summary["fechadas"] += 1
 
 

@@ -1,68 +1,134 @@
+{% set col_icons = {'backlog': 'inbox', 'fila': 'hourglass_top', 'executando': 'radio_button_checked',
+                    'aguardando': 'contact_support',
+                    'mr_aberto': 'merge', 'falhou': 'cancel', 'mergeada': 'check_circle'} %}
+{% macro owner(name) -%}
+  {%- if name -%}
+    {%- set parts = name.split() -%}
+    <span class="card-owner" title="Responsável"><span class="avatar">{{ (parts[0][0] ~ (parts[-1][0] if parts|length > 1 else ''))|upper }}</span><span>{{ name }}</span></span>
+  {%- else -%}
+    <span class="card-owner none" title="Responsável"><span class="avatar">?</span><span>sem responsável</span></span>
+  {%- endif -%}
+{%- endmacro %}
 <div class="columns">
 {% for key, label in columns %}
   <section class="col col-{{ key }}">
-    <h2>{{ label }} <span class="count">{{ cols[key]|length }}</span></h2>
+    <header class="col-head">
+      <span class="ic">{{ col_icons[key] }}</span>
+      <h2>{{ label }}</h2>
+      <span class="count" data-total="{{ cols[key]|length }}">{{ cols[key]|length }}</span>
+      {% if key == 'fila' %}<span class="hint" title="Disparo padrão">{{ 'automático' if cfg.modo_padrao == 'auto' else 'manual' }}</span>
+      {% elif key == 'executando' %}<span class="hint">{{ running }} / {{ cfg.max_paralelo }} slots</span>
+      {% elif key == 'aguardando' and cols[key] %}<span class="hint">o agente parou numa pergunta</span>
+      {% elif key == 'falhou' and cols[key] %}<span class="hint">requer atenção</span>
+      {% elif key == 'mergeada' and cols[key] %}<span class="hint">últimas</span>{% endif %}
+    </header>
     <ol class="cards" {% if key == 'fila' %}id="fila-list"{% endif %}>
     {% for t in cols[key] %}
-      <li class="card{% if t.alert %} has-alert{% endif %}" data-id="{{ t.op_id }}">
+      {% set status_cls = ('is-blocked' if t.block_reason else 'is-ok') if key == 'fila' else '' %}
+      {% set pipe_failed = key == 'mr_aberto' and t.pipe and t.pipe.status == 'falhou' %}
+      {% set conflicted = key == 'mr_aberto' and t.conflito %}
+      <li class="card {{ status_cls }}{% if t.alert or pipe_failed or conflicted %} has-alert{% endif %}{% if t.membros %} is-group{% endif %}" data-id="{{ t.op_id }}"
+          data-ids="{{ t.op_id }}{% for m in t.membros or [] %} {{ m.op_id }}{% endfor %}"
+          data-busca="#{{ t.op_id }} {{ t.subject }} {{ t.project }} {{ t.assignee }} {{ t.op_status }} {{ t.priority }}{% for m in t.membros or [] %} #{{ m.op_id }} {{ m.subject }} {{ m.assignee }}{% endfor %}">
         <div class="card-head">
-          {% if key in ('backlog', 'fila', 'falhou') %}<input type="checkbox" class="sel" value="{{ t.op_id }}" title="Selecionar para implementar junto (mesmo MR)">{% endif %}
-          <a class="id" href="/task/{{ t.op_id }}">#{{ t.op_id }}</a>
-          <span class="proj">{{ t.project }}</span>
-          {% if t.priority %}<span class="prio prio-{{ t.priority|lower }}">{{ t.priority }}</span>{% endif %}
+          <span class="who">
+            {% if key in ('backlog', 'fila', 'falhou') %}<input type="checkbox" class="sel" value="{{ t.op_id }}" title="Selecionar para implementar junto (mesmo MR)" aria-label="Selecionar #{{ t.op_id }}">{% endif %}
+            <a class="id" href="/task/{{ t.op_id }}">#{{ t.op_id }}</a>
+            <span class="proj">{{ t.project }}</span>
+          </span>
+          {% if key == 'fila' %}
+            {% if t.block_reason %}<span class="badge blocked">bloqueada</span>
+            {% else %}<span class="badge ok" title="Pode ser disparada · modo {{ t.modo }}">liberada</span>{% endif %}
+          {% elif key == 'executando' %}<span class="badge run">em execução</span>
+          {% elif key == 'aguardando' %}<span class="badge blocked" title="Desde quando o agente espera a sua resposta">{{ t.perguntas.em|idade or 'decisão pendente' }}</span>
+          {% elif key == 'falhou' %}<span class="badge bad">falhou</span>
+          {% elif key == 'mr_aberto' and t.pipe %}<span class="badge {{ {'falhou': 'bad', 'rodando': 'run', 'passou': 'ok'}.get(t.pipe.status, 'blocked') }}" title="Pipeline do MR">pipeline {{ t.pipe.status }}</span>
+          {% elif t.priority %}<span class="prio prio-{{ t.priority|lower }}">{{ t.priority }}</span>{% endif %}
         </div>
-        <a class="subject" href="/task/{{ t.op_id }}">{{ t.subject }}</a>
-        <p class="owner{{ ' none' if not t.assignee }}">{{ t.assignee or 'sem responsável' }}</p>
+
         {% if t.membros %}
-        <ul class="grupo" title="Implementadas junto: mesmo branch e mesmo MR">
-          {% for m in t.membros %}<li><a href="/task/{{ m.op_id }}">+ #{{ m.op_id }}</a> {{ m.subject }}{% if m.assignee and m.assignee != t.assignee %} <span class="muted">· {{ m.assignee }}</span>{% endif %}
+        <div class="grp-head" title="Implementadas junto: mesmo branch e mesmo MR"><span class="ic xs">folder_copy</span>Grupo<span class="n">{{ t.membros|length + 1 }} tasks</span></div>
+        {% endif %}
+        <a class="subject" href="/task/{{ t.op_id }}" title="{{ t.subject }}">{{ t.subject }}</a>
+        {% if t.membros %}
+        <ul class="grupo">
+          {% for m in t.membros %}<li><a href="/task/{{ m.op_id }}">+#{{ m.op_id }}</a> <span class="s" title="{{ m.subject }}{% if m.assignee %} · {{ m.assignee }}{% endif %}">{{ m.subject }}</span>
             {% if key in ('backlog', 'fila', 'falhou') %}<form method="post" action="/task/{{ m.op_id }}/grupo/sair" class="inline"><button class="ghost tiny" title="Tirar #{{ m.op_id }} do grupo">×</button></form>{% endif %}
           </li>{% endfor %}
         </ul>
-        {% if key in ('backlog', 'fila', 'falhou') %}
-        <form method="post" action="/task/{{ t.op_id }}/grupo/sair" onsubmit="return confirm('Desfazer o grupo de #{{ t.op_id }}? Cada task volta a ter branch e MR próprios.')"><button class="ghost tiny">Desfazer grupo</button></form>
-        {% endif %}
         {% endif %}
 
-        {% if key == 'fila' %}
-          {% if t.block_reason %}<p class="badge blocked">{{ t.block_reason }}</p>
-          {% else %}<p class="badge ok">liberada · {{ t.modo }}</p>{% endif %}
-          {% if t.areas_status == 'estimando' %}<p class="muted small">estimando áreas…</p>{% endif %}
+        {% if key == 'fila' and t.block_reason %}<p class="card-note warn" title="Motivo do bloqueio"><span class="ic sm">schedule</span>{{ t.block_reason }}</p>{% endif %}
+        {% if key == 'aguardando' %}{% for q in (t.perguntas.itens or [])[:2] %}<p class="card-note warn" title="{{ q.pergunta }}"><span class="ic sm">help</span><span>{{ q.pergunta|truncate(160) }}</span></p>{% endfor %}
+        {% if (t.perguntas.itens or [])|length > 2 %}<p class="muted small">+{{ t.perguntas.itens|length - 2 }} pergunta(s)</p>{% endif %}{% endif %}
+        {% if key == 'mr_aberto' and t.check and not t.check.ok %}<p class="card-note bad" title="{{ t.check.cmd }}"><span class="ic sm">rule</span>verificação falhou em {{ (t.check.sha or '')[:8] }}</p>{% endif %}
+        {% if t.alert %}<p class="card-note bad"><span class="ic sm">warning</span>{{ t.alert }}</p>{% endif %}
+        {% if key in ('falhou', 'mr_aberto') and t.last_error %}<p class="card-note bad"><span class="ic sm">error</span>{{ t.last_error }}</p>{% endif %}
+        {% if pipe_failed %}<p class="card-note bad" title="Jobs que falharam no pipeline do MR"><span class="ic sm">error</span><span>Pipeline falhou{% if t.pipe.jobs %}: {% for j in t.pipe.jobs[:3] %}{% if j.url %}<a href="{{ j.url }}" target="_blank" rel="noopener">{{ j.name }}</a>{% else %}{{ j.name }}{% endif %}{{ ', ' if not loop.last }}{% endfor %}{% if t.pipe.jobs|length > 3 %} +{{ t.pipe.jobs|length - 3 }}{% endif %}{% endif %}</span></p>{% endif %}
+        {% if pipe_failed and t.auto.parou %}<p class="card-note bad"><span class="ic sm">front_hand</span>correção automática parou: {{ t.auto.parou }}</p>
+        {% elif pipe_failed and t.auto.n %}<p class="card-note warn"><span class="ic sm">autorenew</span>correção automática: tentativa {{ t.auto.n }}</p>{% endif %}
+        {% if conflicted %}<p class="card-note bad" title="{{ t.conflito|join(', ') }}"><span class="ic sm">call_merge</span><span>Conflito com a base: {{ t.conflito[:3]|join(', ') }}{% if t.conflito|length > 3 %} +{{ t.conflito|length - 3 }}{% endif %}</span></p>{% endif %}
+        {% if key == 'mr_aberto' and t.revisao and t.revisao.veredito == 'corrigir' %}<p class="card-note warn" title="{{ t.revisao.resumo }}"><span class="ic sm">rate_review</span><a href="/task/{{ t.op_id }}#revisao">revisão independente pede mudanças ({{ t.revisao.achados|rejectattr('gravidade', 'equalto', 'menor')|list|length }})</a></p>{% endif %}
+        {% if key == 'mr_aberto' and t.pipe_error and not t.pipe %}<p class="card-note warn" title="{{ t.pipe_error }}"><span class="ic sm">visibility_off</span>pipeline não monitorado</p>{% endif %}
+        {% if key == 'executando' and t.run %}
+        <p class="run-line"><span class="ic xs">{{ 'terminal' if t.run.kind == 'terminal' else 'smart_toy' }}</span><b>{{ {'terminal': 'terminal', 'correcao': 'pedido ao agente'}.get(t.run.kind, 'agente') }}</b><span class="t" title="Início">desde {{ (t.run.started_at or '')[11:16] }}</span></p>
         {% endif %}
-        {% if t.alert %}<p class="badge alert">{{ t.alert }}</p>{% endif %}
-        {% if t.state == 'falhou' and t.last_error %}<p class="badge blocked">{{ t.last_error }}</p>{% endif %}
 
-        {% if t.areas and key in ('fila', 'executando', 'mr_aberto') %}
-        <div class="chips">
-          {% for a in t.areas[:5] %}<code class="chip chip-{{ a.origem }}">{{ a.path }}</code>{% endfor %}
-          {% if t.areas|length > 5 %}<span class="muted small">+{{ t.areas|length - 5 }}</span>{% endif %}
-        </div>
-        {% endif %}
-
-        <div class="actions">
-        {% if key == 'backlog' %}
-          <form method="post" action="/task/{{ t.op_id }}/fila"><button>→ Fila</button></form>
-        {% elif key == 'fila' %}
-          {% if not t.block_reason %}
-          <form method="post" action="/task/{{ t.op_id }}/executar"><button class="primary" name="kind" value="agente">▶ Agente</button></form>
-          <form method="post" action="/task/{{ t.op_id }}/executar"><button name="kind" value="terminal" title="Cria o worktree e move o card; você roda o Claude no seu terminal">Terminal</button></form>
+        <div class="card-meta">
+          {% if key == 'mr_aberto' and t.check and t.check.ok %}<span class="chip chip-op" title="{{ t.check.cmd }} · {{ t.check.em|replace('T', ' ') }}{{ ' · havia alterações sem commit' if t.check.sujo }}">verificação passou · {{ (t.check.sha or '')[:8] }}</span>{% endif %}
+          {% if key == 'mr_aberto' and t.revisao and t.revisao.veredito == 'aprovar' %}<span class="chip chip-op" title="Revisão independente (outro agente, somente leitura) · {{ (t.revisao.sha or '')[:8] }}">revisão ok</span>{% endif %}
+          {% if key in ('fila', 'executando', 'aguardando', 'falhou') and t.priority %}<span class="prio prio-{{ t.priority|lower }}">{{ t.priority }}</span>{% endif %}
+          {% if t.areas and key in ('fila', 'executando', 'aguardando', 'mr_aberto') %}
+            {% for a in t.areas[:4] %}{% if area_external(a.path) %}<code class="chip chip-ext" title="contexto externo (ex.: vault de decisões): não bloqueia outras tasks">{{ a.path.rstrip('/').split('/')[-1] or a.path }} (contexto)</code>{% else %}{% set parts = a.path.rstrip('/').split('/') %}<code class="chip chip-{{ a.origem }}" title="{{ a.path }} · área {{ a.origem }}">{{ a.path if a.path|length <= 28 or parts|length <= 2 else '…/' ~ parts[-2:]|join('/') ~ ('/' if a.path.endswith('/') else '') }}</code>{% endif %}{% endfor %}
+            {% if t.areas|length > 4 %}<span class="muted small">+{{ t.areas|length - 4 }}</span>{% endif %}
           {% endif %}
-          <form method="post" action="/task/{{ t.op_id }}/backlog"><button class="ghost">← Backlog</button></form>
+          {% if key == 'fila' and t.areas_status == 'estimando' %}<span class="muted small"><span class="spinner small-spin"></span> estimando áreas…</span>{% endif %}
+          {% if t.custo %}<span class="chip chip-op" title="Custo estimado pelo Claude Code, somando todas as execuções desta task">US$ {{ '%.2f'|format(t.custo) }}</span>{% endif %}
+          {% if t.op_status %}<span class="chip chip-op" title="Status no OpenProject">OP: {{ t.op_status }}</span>{% endif %}
+        </div>
+
+        {{ owner(t.assignee) }}
+
+        <div class="card-foot">
+        {% if key == 'backlog' %}
+          <span class="l">{% if t.membros %}<form method="post" action="/task/{{ t.op_id }}/grupo/sair" onsubmit="return confirm('Desfazer o grupo de #{{ t.op_id }}? Cada task volta a ter branch e MR próprios.')"><button class="ghost">Desfazer grupo</button></form>{% endif %}</span>
+          <span class="r"><form method="post" action="/task/{{ t.op_id }}/fila"><button class="soft">→ Fila</button></form></span>
+        {% elif key == 'fila' %}
+          <span class="l">
+            <form method="post" action="/task/{{ t.op_id }}/backlog"><button class="ghost"><span class="ic xs">arrow_back</span>Backlog</button></form>
+            {% if t.membros %}<form method="post" action="/task/{{ t.op_id }}/grupo/sair" onsubmit="return confirm('Desfazer o grupo de #{{ t.op_id }}? Cada task volta a ter branch e MR próprios.')"><button class="ghost" title="Desfazer grupo"><span class="ic xs">layers_clear</span></button></form>{% endif %}
+          </span>
+          {% if not t.block_reason %}
+          <span class="r">
+            <form method="post" action="/task/{{ t.op_id }}/executar"><button name="kind" value="terminal" title="Cria o worktree e move o card; você roda o Claude no seu terminal">Terminal</button></form>
+            <form method="post" action="/task/{{ t.op_id }}/executar"><button class="primary" name="kind" value="agente"><span class="ic xs">play_arrow</span>Agente</button></form>
+          </span>
+          {% endif %}
         {% elif key == 'executando' %}
-          <a class="btn" href="/task/{{ t.op_id }}">Acompanhar</a>
+          <span class="r"><a class="btn soft" href="/task/{{ t.op_id }}"><span class="ic xs">monitoring</span>Acompanhar</a></span>
+        {% elif key == 'aguardando' %}
+          <span class="r"><a class="btn primary" href="/task/{{ t.op_id }}#decisao"><span class="ic xs">reply</span>Responder</a></span>
         {% elif key == 'mr_aberto' %}
-          {% if t.mr_url %}<a class="btn" href="{{ t.mr_url }}" target="_blank" rel="noopener">Ver MR</a>{% else %}<span class="muted small">branch publicado</span>{% endif %}
+          <span class="l">
+            {% if pipe_failed or conflicted %}<form method="post" action="/task/{{ t.op_id }}/agente"><button class="danger-soft" title="Retoma a sessão do agente que implementou a task, com {{ 'os arquivos em conflito' if conflicted }}{{ ' e ' if conflicted and pipe_failed }}{{ 'os logs dos jobs que falharam' if pipe_failed }}"><span class="ic xs">build</span>Corrigir</button></form>
+            {% else %}<a class="btn ghost" href="/task/{{ t.op_id }}#agente" title="Pedir algo ao agente que implementou a task">Pedir ao agente</a>{% endif %}
+          </span>
+          {% if t.mr_url %}<span class="r"><a class="btn soft" href="{{ t.mr_url }}" target="_blank" rel="noopener"><span class="ic xs">open_in_new</span>Ver MR</a></span>
+          {% else %}<span class="r muted small">branch publicado</span>{% endif %}
         {% elif key == 'falhou' %}
-          <form method="post" action="/task/{{ t.op_id }}/retentar"><button>↺ Fila</button></form>
-          <a class="btn ghost" href="/task/{{ t.op_id }}">Detalhes</a>
+          <span class="l">
+            <a class="btn ghost" href="/task/{{ t.op_id }}">Detalhes</a>
+            {% if t.membros %}<form method="post" action="/task/{{ t.op_id }}/grupo/sair" onsubmit="return confirm('Desfazer o grupo de #{{ t.op_id }}? Cada task volta a ter branch e MR próprios.')"><button class="ghost" title="Desfazer grupo"><span class="ic xs">layers_clear</span></button></form>{% endif %}
+          </span>
+          <span class="r"><form method="post" action="/task/{{ t.op_id }}/retentar"><button class="danger-soft"><span class="ic xs">replay</span>Fila</button></form></span>
         {% elif key == 'mergeada' %}
-          <span class="muted small">{{ (t.merged_at or '')[:16]|replace('T', ' ') }}</span>
-          {% if t.worktree_path %}<form method="post" action="/task/{{ t.op_id }}/worktree/remover"><button class="ghost">Limpar worktree</button></form>{% endif %}
+          <span class="l muted small">{{ (t.merged_at or '')[:16]|replace('T', ' ') }}</span>
+          {% if t.worktree_path %}<span class="r"><form method="post" action="/task/{{ t.op_id }}/worktree/remover"><button class="ghost" title="Remover o worktree local">Limpar worktree</button></form></span>{% endif %}
         {% endif %}
         </div>
       </li>
     {% else %}
-      <li class="empty">—</li>
+      <li class="empty">nenhuma task</li>
     {% endfor %}
     </ol>
   </section>
@@ -70,11 +136,15 @@
 </div>
 
 <section class="events">
-  <h3>Atividade recente</h3>
-  <ul>
+  <header class="events-head"><span class="ic">history</span><h3>Atividade recente</h3><span class="live" title="O quadro atualiza a cada 10 s">ao vivo</span></header>
+  <ul class="feed">
   {% for e in events %}
-    <li class="ev ev-{{ e.kind }}"><time>{{ e.at[11:16] }}</time>
-      {% if e.task_id %}<a href="/task/{{ e.task_id }}">#{{ e.task_id }}</a>{% endif %} {{ e.msg }}</li>
+    <li class="ev-{{ e.kind }}"><time>{{ e.at[11:16] }}</time>
+      <span>{% if e.task_id %}<a class="tid" href="/task/{{ e.task_id }}">#{{ e.task_id }}</a>{% endif %}</span>
+      <span class="kind kind-{{ e.kind }}">{{ e.kind }}</span>
+      <span class="ev-msg">{{ e.msg }}</span></li>
+  {% else %}
+    <li class="muted">sem atividade ainda</li>
   {% endfor %}
   </ul>
 </section>

@@ -34,6 +34,14 @@
         </select>
       </label>
       <label class="wide">Ferramentas permitidas (vírgula) <input name="allowed_tools" value="{{ p.allowed_tools|join(', ') }}"></label>
+      <label class="wide">Comando de verificação <input name="check_cmd" value="{{ p.check_cmd }}" placeholder="ex.: python -m pytest -q" title="Roda no worktree depois de o agente dizer que terminou. Exit 0 = passou; qualquer outro devolve a saída ao agente. Vazio = não verifica"></label>
+      <label class="wide">Reaproveitar do repositório no worktree (vírgula) <input name="worktree_links" value="{{ p.worktree_links|join(', ') }}" placeholder="ex.: node_modules, front/node_modules, .env" title="Caminhos ignorados pelo git que existem no repositório principal. Pasta vira link (não é copiada): o agente não reinstala dependências, mas o que ele fizer nela acontece no repositório principal. Arquivo é copiado. Vazio = nada"></label>
+      <label class="check" title="Quando o pipeline do MR falha, retoma o agente sozinho com os logs dos jobs. Para e chama você se a mesma falha voltar depois de uma correção, ou ao esgotar as tentativas. Respeita o limite de tasks em paralelo"><input type="checkbox" name="pipeline_auto" value="1" {{ 'checked' if p.pipeline_auto }}> Corrigir pipeline automaticamente</label>
+      <label>Tentativas de correção do pipeline <input name="pipeline_tentativas" type="number" min="0" value="{{ p.pipeline_tentativas }}"></label>
+      <label class="check" title="Depois de o agente entregar (e de a verificação passar), outro agente, somente leitura, confere o diff contra a descrição da task. Achado grave volta ao agente. Custa uma execução a mais por task"><input type="checkbox" name="revisor" value="1" {{ 'checked' if p.revisor }}> Revisor independente antes do MR</label>
+      <label>Rodadas de correção da revisão <input name="revisor_rodadas" type="number" min="0" value="{{ p.revisor_rodadas }}" title="Quantas vezes os achados graves voltam ao agente. Depois disso a task segue para MR aberto com o que sobrou à vista"></label>
+      <label>Limite da verificação (min) <input name="check_timeout_min" type="number" min="0.01" step="any" value="{{ '%g'|format(p.check_timeout_min) }}"></label>
+      <label>Correções automáticas <input name="check_tentativas" type="number" min="0" value="{{ p.check_tentativas }}" title="Quantas vezes a saída da verificação volta ao agente antes de a task ir para Falhou"></label>
     </div>
     <div class="actions">
       <button class="primary">Salvar</button>
@@ -76,6 +84,14 @@
         <option value="auto" {{ 'selected' if cfg.modo_padrao == 'auto' }}>automático</option>
       </select>
     </label>
+    <label>Tempo máximo por execução (min) <input name="timeout_min" type="number" min="0" step="any" value="{{ '%g'|format(cfg.timeout_min) }}" title="O agente que passar disso é encerrado e a task vai para Falhou. 0 = sem limite"></label>
+    <label>Custo máximo por execução (US$) <input name="max_custo_usd" type="number" min="0" step="any" value="{{ '%g'|format(cfg.max_custo_usd) }}" title="Repassado ao Claude Code (--max-budget-usd). 0 = sem limite"></label>
+    <label>Tempo máximo sem sinal do agente (min) <input name="silencio_min" type="number" min="0" step="any" value="{{ '%g'|format(cfg.silencio_min) }}" title="O agente que ficar esse tempo sem emitir nenhum evento é considerado travado e encerrado. Um comando longo (testes, build) não emite eventos enquanto roda: deixe folga. 0 = sem limite"></label>
+    {% for kind, rotulo in [('implementar', 'implementar a task'), ('pedido', 'pedido ao agente / correção'), ('areas', 'estimar áreas'), ('console', 'Console'), ('revisor', 'revisor independente')] %}
+    <label>Modelo: {{ rotulo }} <input name="modelo_{{ kind }}" value="{{ cfg.modelos[kind] }}" placeholder="padrão do Claude Code" list="modelos" title="Alias (opus, sonnet, haiku...) ou id completo do modelo. Vazio = o padrão do Claude Code"></label>
+    {% endfor %}
+    <datalist id="modelos"><option value="fable"><option value="opus"><option value="sonnet"><option value="haiku"></datalist>
+    <label class="check" title="Antes de cada edição, o agente é barrado se o arquivo está na área de outra task em andamento ou no repositório principal (fora do worktree). Só vale para as ferramentas de edição; escrita por shell continua sendo conferida pelo diff"><input type="checkbox" name="trava_areas" value="1" {{ 'checked' if cfg.trava_areas }}> Barrar edição na área de outra task</label>
     <label>Sync OpenProject (min) <input name="poll_op_min" type="number" min="1" value="{{ cfg.poll_op_min }}"></label>
     <label>Checar merge (min) <input name="poll_merge_min" type="number" min="1" value="{{ cfg.poll_merge_min }}"></label>
     <label>Pasta dos worktrees <input name="worktree_root" value="{{ cfg.worktree_root }}" title="{repo_parent} = pasta pai do repo"></label>
@@ -83,6 +99,7 @@
     <label>Status "em andamento" <input name="em_andamento" value="{{ cfg.status.em_andamento }}"></label>
     <label>Status "desenvolvido" <input name="desenvolvido" value="{{ cfg.status.desenvolvido }}"></label>
     <label class="wide">Status que liberam dependentes fora do app (além dos fechados) <input name="liberam_dependentes" value="{{ cfg.status.liberam_dependentes|join(', ') }}"></label>
+    <label class="wide">Status que não entram no backlog <input name="fora_backlog" value="{{ cfg.status.fora_backlog|join(', ') }}"></label>
     <label>GitLab URL <input name="gitlab_url" value="{{ cfg.hosts.gitlab.url }}" placeholder="http://gitlab.empresa"></label>
     <label>Variável do token GitLab <input name="gitlab_token_env" value="{{ cfg.hosts.gitlab.token_env }}"></label>
   </div>

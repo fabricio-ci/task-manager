@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}Console · Task Manager{% endblock %}
+{% block content %}
+<div class="console">
+  <aside class="chats panel">
+    <form method="post" action="/console/nova" class="new-chat">
+      <select name="projeto" title="Escopo da conversa: quais tasks o agente vê">
+        <option value="">Todos os projetos</option>
+        {% for p in projetos %}<option value="{{ p }}">{{ p }}</option>{% endfor %}
+      </select>
+      <button class="primary">Nova conversa</button>
+    </form>
+    <ul>
+      {% for c in chats %}
+      <li class="{{ 'on' if chat and c.id == chat.id }}">
+        <a href="/console/{{ c.id }}">{% if c.id in busy_ids %}<span class="spinner small-spin" title="o agente está respondendo"></span> {% endif %}{{ c.title or 'Nova conversa' }}</a>
+        <span class="muted small">{{ c.project or 'todos' }} · {{ c.created_at[5:16]|replace('T', ' ') }}</span>
+      </li>
+      {% else %}
+      <li class="muted small">Nenhuma conversa ainda.</li>
+      {% endfor %}
+    </ul>
+  </aside>
+
+  <section class="chat panel">
+    {% if not chat %}
+      <div class="chat-empty">
+        <h2>Converse com as suas tasks</h2>
+        <p class="muted">O agente vê as tasks abertas (estado, grupos, áreas, dependências e descrição) e pode ler o código dos repositórios. Ele não altera nada sozinho: quando sugere agrupar, priorizar ou criar dependência, a sugestão aparece com um botão <b>Aplicar</b>.</p>
+        <p class="muted">Escolha o escopo ao lado e clique em <b>Nova conversa</b>.</p>
+      </div>
+    {% else %}
+      <header class="chat-head">
+        <div>
+          <h2>{{ chat.title or 'Nova conversa' }}</h2>
+          <span class="muted small">Escopo: {{ chat.project or 'todos os projetos' }}{% if chat.session_id %} · sessão <code>{{ chat.session_id[:8] }}</code>{% endif %}</span>
+        </div>
+        <form method="post" action="/console/{{ chat.id }}/apagar" onsubmit="return confirm('Apagar esta conversa?')"><button class="ghost">Apagar</button></form>
+      </header>
+
+      <div class="msgs" id="msgs">
+        {% if not msgs %}
+          <div class="hints">
+            <p class="muted">Sugestões:</p>
+            {% for h in [
+              'Quais tasks do backlog podem ser implementadas juntas? Proponha os grupos.',
+              'O que na fila pode rodar em paralelo sem conflito de área?',
+              'Tem alguma task que deveria depender de outra?',
+              'Reordene a fila: primeiro o que destrava mais coisas.'] %}
+              <button type="button" class="hint" data-hint="{{ h }}">{{ h }}</button>
+            {% endfor %}
+          </div>
+        {% endif %}
+        {% for m in msgs %}
+        <div class="msg msg-{{ m.role }}" id="m{{ m.id }}">
+          <div class="msg-text">{{ m.text|chat }}</div>
+          {% if m.acoes %}
+          <div class="acoes">
+            {% for a in m.acoes %}
+            <div class="acao {{ 'acao-' ~ a.status if a.status }}">
+              <div>
+                <b>{{ describe_acao(a) }}</b>
+                {% if a.motivo %}<div class="muted small">{{ a.motivo|chat }}</div>{% endif %}
+                {% if a.status == 'erro' %}<div class="danger-text small">{{ a.erro }}</div>{% endif %}
+              </div>
+              {% if a.status == 'aplicada' %}
+                <span class="badge ok">aplicada</span>
+              {% else %}
+                <form method="post" action="/console/{{ chat.id }}/acao/{{ m.id }}/{{ loop.index0 }}"><button>{{ 'Tentar de novo' if a.status == 'erro' else 'Aplicar' }}</button></form>
+              {% endif %}
+            </div>
+            {% endfor %}
+            {% if m.acoes|length > 1 and m.acoes|rejectattr('status', 'equalto', 'aplicada')|list|length > 1 %}
+              <form method="post" action="/console/{{ chat.id }}/acao/{{ m.id }}" class="all"><button class="primary">Aplicar todas</button></form>
+            {% endif %}
+          </div>
+          {% endif %}
+          {% if m.cost_usd %}<div class="muted small cost">US$ {{ '%.3f'|format(m.cost_usd) }}</div>{% endif %}
+        </div>
+        {% endfor %}
+        {% if busy %}
+        <div class="msg msg-assistant pending" id="pending" data-src="/console/{{ chat.id }}/stream" data-started="{{ started or '' }}">
+          <div class="working">
+            <span class="spinner" aria-hidden="true"></span>
+            <b class="fase">iniciando o agente</b>
+            <span class="muted small"><span class="elapsed">0s</span> · <span class="steps">0</span> passos</span>
+            <form method="post" action="/console/{{ chat.id }}/cancelar"><button class="ghost tiny">Cancelar</button></form>
+          </div>
+          <pre class="progress" id="progress"></pre>
+        </div>
+        {% endif %}
+      </div>
+
+      <form method="post" action="/console/{{ chat.id }}/msg" class="composer" id="composer">
+        <textarea name="texto" rows="3" placeholder="{{ 'Aguarde a resposta…' if busy else 'Pergunte ou peça algo sobre as tasks (Enter envia, Shift+Enter quebra linha)' }}" {{ 'disabled' if busy }} autofocus></textarea>
+        <button class="primary" {{ 'disabled' if busy }}>Enviar</button>
+      </form>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

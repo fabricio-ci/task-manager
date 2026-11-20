@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Custos · Task Manager{% endblock %}
+{% macro usd(v) %}{% if v is none %}—{% else %}US$ {{ '%.2f'|format(v) }}{% endif %}{% endmacro %}
+{% block content %}
+<h1>Custos</h1>
+<p class="muted small">Soma do custo que o Claude Code informa ao fim de cada execução. É a estimativa dele a preço de API:
+  num plano por assinatura não é o valor cobrado, mas serve para comparar tasks, projetos e semanas.
+  Execuções no seu terminal não entram (o Task Manager não vê o custo delas).</p>
+
+<section class="panel">
+  <div class="stats">
+    <div class="stat"><span class="muted small">Últimos 7 dias</span><strong>{{ usd(d7.custo) }}</strong><span class="muted small">{{ d7.execucoes }} execuções</span></div>
+    <div class="stat"><span class="muted small">Últimos 30 dias</span><strong>{{ usd(d30.custo) }}</strong><span class="muted small">{{ d30.execucoes }} execuções</span></div>
+    <div class="stat"><span class="muted small">Desde o início</span><strong>{{ usd(total.custo) }}</strong><span class="muted small">{{ total.execucoes }} execuções</span></div>
+  </div>
+</section>
+
+{% if not total.execucoes %}
+<p class="muted">Nenhuma execução com custo registrado ainda.</p>
+{% else %}
+<div class="grid2">
+  <section class="panel">
+    <h2>Por projeto</h2>
+    <table class="data">
+      <thead><tr><th>Projeto</th><th class="num">30 dias</th><th class="num">Total</th><th class="num">Tasks</th><th class="num">Média por task</th></tr></thead>
+      <tbody>
+      {% for p in projetos %}
+        <tr><td>{{ p.projeto }}</td><td class="num">{{ usd(p.custo_30d) }}</td><td class="num">{{ usd(p.custo) }}</td><td class="num">{{ p.tasks or '—' }}</td><td class="num">{{ usd(p.media_task) }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </section>
+
+  <section class="panel">
+    <h2>Por tipo de execução</h2>
+    <table class="data">
+      <thead><tr><th>Tipo</th><th class="num">Execuções</th><th class="num">Total</th><th class="num">Média</th></tr></thead>
+      <tbody>
+      {% for k in tipos %}
+        <tr><td>{{ k.tipo }}</td><td class="num">{{ k.execucoes }}</td><td class="num">{{ usd(k.custo) }}</td><td class="num">{{ usd(k.custo / k.execucoes) }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </section>
+</div>
+
+<div class="grid2">
+  <section class="panel">
+    <h2>Por semana</h2>
+    <table class="data">
+      <thead><tr><th>Semana de</th><th class="num">Tasks</th><th class="num">Execuções</th><th class="num">Custo</th></tr></thead>
+      <tbody>
+      {% for w in semanas %}
+        <tr class="{{ 'muted' if not w.execucoes }}"><td>{{ w.inicio[8:10] }}/{{ w.inicio[5:7] }}{% if loop.first %} <span class="muted small">(atual)</span>{% endif %}</td><td class="num">{{ w.tasks }}</td><td class="num">{{ w.execucoes }}</td><td class="num">{{ usd(w.custo) }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </section>
+
+  <section class="panel">
+    <h2>Tasks mais caras</h2>
+    <table class="data">
+      <thead><tr><th>Task</th><th>Estado</th><th class="num">Execuções</th><th class="num">Custo</th></tr></thead>
+      <tbody>
+      {% for t in tasks %}
+        <tr><td><a href="/task/{{ t.op_id }}">#{{ t.op_id }}</a> <span title="{{ t.subject }}">{{ (t.subject or '')|truncate(48) }}</span> <span class="muted small">{{ t.project }}</span></td>
+          <td>{{ (t.state or '')|replace('_', ' ') }}</td><td class="num">{{ t.execucoes }}</td><td class="num">{{ usd(t.custo) }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </section>
+</div>
+{% endif %}
+{% endblock %}

@@ -3,6 +3,7 @@
 O OpenProject continua sendo a fonte da verdade das tasks; aqui ficam a fila,
 as areas de codigo, as execucoes do agente e a timeline de eventos.
 """
+import json
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -14,8 +15,10 @@ from .config import ROOT
 DB_PATH = Path(os.environ.get("TASK_MANAGER_DB", ROOT / "data" / "task-manager.db"))
 
 # backlog -> fila -> executando -> mr_aberto -> mergeada ; + falhou, fechada
-ACTIVE_STATES = ("executando", "mr_aberto")
-STATES = ("backlog", "fila", "executando", "mr_aberto", "mergeada", "falhou", "fechada")
+# aguardando = o agente parou com uma pergunta para o dev; a resposta retoma a execucao
+ACTIVE_STATES = ("executando", "aguardando", "mr_aberto")   # seguram as areas da task
+STATES = ("backlog", "fila", "executando", "aguardando", "mr_aberto", "mergeada", "falhou",
+          "fechada")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS task (
@@ -39,7 +42,14 @@ CREATE TABLE IF NOT EXISTS task (
     created_at     TEXT,
     updated_at     TEXT,
     merged_at      TEXT,
-    grupo_de       INTEGER               -- NULL = avulsa ou lider; senao, op_id do lider
+    grupo_de       INTEGER,              -- NULL = avulsa ou lider; senao, op_id do lider
+    pipeline       TEXT,                 -- JSON do pipeline do MR (so no lider); ver hosts
+    perguntas      TEXT,                 -- JSON das perguntas do agente ao dev ('aguardando')
+    verificacao    TEXT,                 -- JSON do ultimo comando de verificacao do projeto
+    links          TEXT,                 -- JSON: pastas do worktree que sao link para o repo
+    conflito       TEXT,                 -- JSON: arquivos em conflito do MR com a base
+    revisao        TEXT,                 -- JSON da ultima revisao independente da entrega
+    pipe_auto      TEXT                  -- JSON: correcoes automaticas do pipeline ja feitas
 );
 CREATE TABLE IF NOT EXISTS area (
     id       INTEGER PRIMARY KEY,
@@ -78,12 +88,38 @@ CREATE TABLE IF NOT EXISTS event (
     msg      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_event_task ON event(task_id, id);
+-- console: conversas com o agente sobre as tasks
+CREATE TABLE IF NOT EXISTS chat (
+    id          INTEGER PRIMARY KEY,
+    created_at  TEXT,
+    title       TEXT DEFAULT '',
+    project     TEXT,                    -- NULL = todos os projetos
+    session_id  TEXT                     -- sessao do Claude, retomada a cada mensagem
+);
+CREATE TABLE IF NOT EXISTS chat_msg (
+    id        INTEGER PRIMARY KEY,
+    chat_id   INTEGER NOT NULL REFERENCES chat(id) ON DELETE CASCADE,
+    at        TEXT NOT NULL,
+    role      TEXT NOT NULL,             -- user | assistant | erro
+    text      TEXT NOT NULL,
+    acoes     TEXT,                      -- JSON: acoes propostas (+ status de cada uma)
+    log_path  TEXT,                      -- stream-json do turno (na mensagem do usuario)
+    cost_usd  REAL
+);
+CREATE INDEX IF NOT EXISTS ix_chat_msg ON chat_msg(chat_id, id);
 """
 
 # Colunas criadas depois da primeira versao: (tabela, coluna, definicao).
 MIGRATIONS = [
     ("task", "grupo_de", "INTEGER"),
     ("task", "assignee", "TEXT DEFAULT ''"),
+    ("task", "pipeline", "TEXT"),
+    ("task", "perguntas", "TEXT"),      # JSON {"em", "itens": [{pergunta, opcoes, padrao}]}
+    ("task", "verificacao", "TEXT"),    # JSON do ultimo comando de verificacao (check_cmd)
+    ("task", "links", "TEXT"),          # JSON: pastas do worktree que sao link para o repo
+    ("task", "conflito", "TEXT"),       # JSON: arquivos em conflito do MR com a base
+    ("task", "revisao", "TEXT"),        # JSON da ultima revisao independente
+    ("task", "pipe_auto", "TEXT"),      # JSON: correcoes automaticas do pipeline ja feitas
 ]
 
 # Grupo = tasks implementadas juntas no mesmo branch/MR. O lider representa o
@@ -152,6 +188,29 @@ def one(sql, params=()):
 
 def get_task(op_id):
     return one("SELECT * FROM task WHERE op_id = ?", (op_id,))
+
+
+def json_of(task, col):
+    """Coluna JSON da task (dict) ou None."""
+    try:
+        data = json.loads(task.get(col) or "null")
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def conflict_of(task):
+    """Arquivos em conflito do MR da task com a branch base (lista; vazia = sem conflito)."""
+    try:
+        data = json.loads(task.get("conflito") or "[]")
+    except ValueError:
+        return []
+    return data if isinstance(data, list) else []
+
+
+def pipeline_of(task):
+    """Pipeline do MR da task (dict) ou None."""
+    return json_of(task, "pipeline")
 
 
 def log_event(conn, task_id, kind, msg):

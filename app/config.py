@@ -18,6 +18,14 @@ DEFAULTS = {
     "modo_padrao": "manual",          # auto | manual
     "poll_op_min": 10,
     "poll_merge_min": 5,
+    # limites de cada execucao do agente (0 = sem limite)
+    "timeout_min": 90,
+    "max_custo_usd": 20,
+    # o agente e barrado ao tentar editar arquivo da area de outra task ativa (hook)
+    "trava_areas": True,
+    "silencio_min": 20,               # sem nenhum evento do agente por esse tempo: travou
+    # modelo do Claude por tipo de execucao (alias ou id; vazio = padrao do Claude Code)
+    "modelos": {"areas": "", "implementar": "", "pedido": "", "console": "", "revisor": ""},
     "worktree_root": "{repo_parent}",
     "branch_pattern": "feat/{id}-{slug}",
     "porta": 8765,
@@ -27,6 +35,9 @@ DEFAULTS = {
         # status do OP (alem dos fechados) que contam como dependencia cumprida
         # para tasks que nao estao no Task Manager
         "liberam_dependentes": [],
+        # status do OP (abertos) que nao entram no backlog: o trabalho ja saiu
+        # das maos do dev; a task volta se o card retornar a outro status
+        "fora_backlog": ["Desenvolvido", "Em testes", "Testado", "Fechado"],
     },
     "projetos": {},
     "hosts": {"gitlab": {"url": "", "token_env": "GITLAB_TOKEN"}},
@@ -40,7 +51,25 @@ PROJECT_DEFAULTS = {
     "mr_via": "",                     # vazio = padrao do host
     "prompt": "",                     # vazio = prompts/implementar.md
     "permission_mode": "acceptEdits",
-    "allowed_tools": ["Read", "Grep", "Glob", "Edit", "Write", "Bash"],
+    # PowerShell: no Windows o Claude roda comandos por ela, nao pelo Bash
+    "allowed_tools": ["Read", "Grep", "Glob", "Edit", "Write", "Bash", "PowerShell"],
+    # comando de verificacao (testes, lint) que o Task Manager roda no worktree depois do
+    # agente dizer que terminou; exit != 0 devolve a saida ao agente. Vazio = nao verifica
+    "check_cmd": "",
+    "check_timeout_min": 15,
+    "check_tentativas": 2,            # correcoes automaticas antes de desistir
+    # pipeline do MR falhou: retoma o agente sozinho, ate `pipeline_tentativas` vezes, e
+    # para antes se a mesma falha voltar depois de uma correcao
+    "pipeline_auto": False,
+    "pipeline_tentativas": 2,
+    # revisor independente: agente somente leitura que confere a entrega contra o pedido
+    # antes de a task ir para "MR aberto"; achado grave volta ao agente `revisor_rodadas` vezes
+    "revisor": False,
+    "revisor_rodadas": 1,
+    "revisor_timeout_min": 15,
+    # caminhos ignorados pelo git que o worktree reaproveita do repo principal, para o
+    # agente nao reinstalar dependencias: pasta vira link (junction), arquivo e copiado
+    "worktree_links": [],
 }
 
 _lock = threading.Lock()

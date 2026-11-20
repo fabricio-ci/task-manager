@@ -1,15 +1,21 @@
 """Task Manager: painel local para enfileirar tasks do OpenProject e acompanhar os agentes."""
 import json
+import re
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import (HTMLResponse, PlainTextResponse, RedirectResponse,
+                               StreamingResponse)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from markupsafe import Markup, escape
 
-from . import areas, config, db, gitutil, op, op_sync, runner, scheduler
+from . import (actions, areas, config, console, costs, db, gitutil, merge_watch, op, op_sync, runner,
+               scheduler)
 
 APP_DIR = Path(__file__).resolve().parent
 
@@ -17,19 +23,44 @@ APP_DIR = Path(__file__).resolve().parent
 @asynccontextmanager
 async def lifespan(_app):
     db.init()
+    runner.recover_interrupted()
     scheduler.start_loops()
     yield
     scheduler.stop_loops()
 
 
 app = FastAPI(title="Task Manager", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def same_origin_only(request: Request, call_next):
+    """Recusa POST vindo de outro site: a configuracao guarda comandos que rodam nesta
+    maquina (check_cmd, prompt, permissoes do agente), e o app nao tem login."""
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        source = request.headers.get("origin") or request.headers.get("referer")
+        if source and urlparse(source).netloc != request.headers.get("host"):
+            return PlainTextResponse("origem nao permitida", status_code=403)
+    return await call_next(request)
+
+
 app.mount("/static", StaticFiles(directory=APP_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=APP_DIR / "templates")
+
+
+def static_url(name):
+    """URL de /static com a data do arquivo: o navegador nao segura versao antiga em cache."""
+    path = APP_DIR / "static" / name
+    version = int(path.stat().st_mtime) if path.exists() else 0
+    return f"/static/{name}?v={version}"
+
+
+templates.env.globals["static"] = static_url
 
 COLUMNS = [
     ("backlog", "Backlog"),
     ("fila", "Fila"),
     ("executando", "Executando"),
+    ("aguardando", "Aguardando você"),
     ("mr_aberto", "MR aberto"),
     ("falhou", "Falhou"),
     ("mergeada", "Mergeada"),
@@ -51,7 +82,20 @@ def op_link(op_id):
         return None
 
 
+def idade(iso):
+    """'ha 5 min' / 'ha 2 h' / 'ha 3 d' a partir de um horario ISO local."""
+    try:
+        minutes = int((datetime.now() - datetime.fromisoformat(iso)).total_seconds() // 60)
+    except (TypeError, ValueError):
+        return ""
+    if minutes < 60:
+        return f"há {max(0, minutes)} min"
+    return f"há {minutes // 60} h" if minutes < 2880 else f"há {minutes // 1440} d"
+
+
+templates.env.filters["idade"] = idade
 templates.env.globals["op_link"] = op_link
+templates.env.globals["area_external"] = areas.is_external
 
 
 # --- quadro ----------------------------------------------------------------
@@ -80,6 +124,26 @@ def board_context():
         cols[t["state"]].append(t)
     cols["mergeada"] = sorted(cols["mergeada"], key=lambda t: t["merged_at"] or "",
                               reverse=True)[:15]
+    runs = {r["task_id"]: r for r in db.query(
+        "SELECT task_id, kind, started_at FROM run WHERE id IN (SELECT MAX(id) FROM run "
+        "WHERE kind IN ('agente', 'terminal', 'correcao') GROUP BY task_id)")}
+    for t in cols["executando"]:
+        t["run"] = runs.get(t["op_id"])
+    spent = {r["task_id"]: r["custo"] for r in db.query(
+        "SELECT task_id, SUM(cost_usd) AS custo FROM run WHERE cost_usd IS NOT NULL "
+        "GROUP BY task_id")}
+    for col in cols.values():
+        for t in col:
+            t["custo"] = spent.get(t["op_id"])
+    for t in cols["aguardando"]:
+        t["perguntas"] = db.json_of(t, "perguntas") or {}
+    for t in cols["mr_aberto"]:
+        t["check"] = db.json_of(t, "verificacao")
+        t["conflito"] = db.conflict_of(t)
+        t["auto"] = db.json_of(t, "pipe_auto") or {}
+        t["revisao"] = db.json_of(t, "revisao")
+        t["pipe"] = db.pipeline_of(t)
+        t["pipe_error"] = merge_watch.api_errors.get(t["project"])
     running = sum(1 for t in tasks if t["state"] == "executando" and not t["grupo_de"])
     events = db.query("SELECT * FROM event ORDER BY id DESC LIMIT 12")
     return {"columns": COLUMNS, "cols": cols, "cfg": cfg, "running": running,
@@ -120,11 +184,7 @@ def set_global_mode(request: Request, modo: str = Form(...)):
 
 @app.post("/fila/ordem")
 def reorder(ids: str = Form(...)):
-    with db.tx() as conn:
-        for pos, op_id in enumerate(i for i in ids.split(",") if i):
-            conn.execute("UPDATE task SET queue_pos = ? WHERE op_id = ?", (pos + 1, int(op_id)))
-    scheduler.evaluate()
-    scheduler.kick("dispatch")
+    actions.reorder([int(i) for i in ids.split(",") if i])
     return {"ok": True}
 
 
@@ -133,22 +193,16 @@ def reorder(ids: str = Form(...)):
 
 @app.post("/task/{op_id}/fila")
 def to_queue(request: Request, op_id: int):
-    op_id = db.lead_of(op_id)
-    ranks = scheduler.priority_ranks()      # fora da transacao: pode chamar o OP
-    with db.tx() as conn:
-        db.set_state(conn, op_id, "fila", queue_pos=scheduler.queue_pos_for(conn, op_id, ranks))
-    scheduler.evaluate()
-    scheduler.kick("areas")
-    scheduler.kick("dispatch")
+    actions.queue(op_id)
     return back(request)
 
 
 @app.post("/task/{op_id}/backlog")
 def to_backlog(request: Request, op_id: int):
-    task = db.get_task(db.lead_of(op_id))
-    if task and task["state"] in ("fila", "falhou"):
-        with db.tx() as conn:
-            db.set_state(conn, task["op_id"], "backlog", block_reason=None)
+    try:
+        actions.backlog(op_id)
+    except ValueError:
+        pass                # card desatualizado na tela: nada a fazer
     return back(request)
 
 
@@ -165,6 +219,56 @@ def execute(request: Request, op_id: int, kind: str = Form("agente")):
 @app.post("/task/{op_id}/cancelar")
 def cancel(request: Request, op_id: int):
     runner.cancel(db.lead_of(op_id))
+    return back(request)
+
+
+@app.post("/task/{op_id}/agente")
+def ask_agent(request: Request, op_id: int, texto: str = Form("")):
+    """Pedido ao agente que implementou a task (ex.: corrigir o pipeline do MR)."""
+    op_id = db.lead_of(op_id)
+    pipe = db.pipeline_of(db.get_task(op_id) or {})
+    if not texto.strip():       # botao "Corrigir" do card: o pedido e o problema do MR
+        task = db.get_task(op_id) or {}
+        texto = " ".join(
+            ([runner.CONFLICT_FIX] if db.conflict_of(task) else [])
+            + ([runner.PIPELINE_FIX] if pipe and pipe.get("status") == "falhou" else []))
+    try:
+        runner.followup(op_id, texto)
+    except runner.RunError as exc:
+        with db.tx() as conn:
+            flash(conn, op_id, str(exc), "erro")
+        return back(request)
+    return RedirectResponse(f"/task/{op_id}#execucao", status_code=303)
+
+
+@app.post("/task/{op_id}/responder")
+async def answer_agent(request: Request, op_id: int):
+    """Resposta do dev as perguntas que o agente deixou; retoma a execucao."""
+    op_id = db.lead_of(op_id)
+    form = await request.form()
+    asked = (db.json_of(db.get_task(op_id) or {}, "perguntas") or {}).get("itens") or []
+    lines = []
+    for i, q in enumerate(asked):
+        reply = str(form.get(f"o{i}") or "").strip() or str(form.get(f"r{i}") or "").strip()
+        lines.append(f"{i + 1}. {q['pergunta']}\n   Resposta: "
+                     + (reply or "(sem resposta do dev: use a opcao que voce recomendou e "
+                                 "diga no resumo qual foi)"))
+    extra = str(form.get("texto") or "").strip()
+    if extra:
+        lines.append(("Observacoes do dev: " if lines else "") + extra)
+    try:
+        runner.answer(op_id, "\n".join(lines))
+    except runner.RunError as exc:
+        with db.tx() as conn:
+            flash(conn, op_id, str(exc), "erro")
+        return back(request)
+    return RedirectResponse(f"/task/{op_id}#execucao", status_code=303)
+
+
+@app.post("/task/{op_id}/mr/verificar")
+def check_mr(request: Request, op_id: int):
+    """Consulta o MR e o pipeline agora, sem esperar o proximo ciclo."""
+    merge_watch.check(only=db.lead_of(op_id))
     return back(request)
 
 
@@ -221,22 +325,13 @@ def remove_worktree(request: Request, op_id: int):
 def group_selected(request: Request, ids: str = Form(...)):
     """Agrupa as tasks marcadas no quadro. Lider: a primeira da fila (senao, a primeira)."""
     chosen = [int(i) for i in ids.split(",") if i.strip().isdigit()]
-    tasks = [t for t in (db.get_task(i) for i in chosen) if t]
-    if len(tasks) < 2:
+    if len(chosen) < 2:
         return back(request)
-    tasks.sort(key=lambda t: (t["state"] != "fila", t["queue_pos"], t["op_id"]))
-    lead_id = tasks[0]["grupo_de"] or tasks[0]["op_id"]
     try:
-        with db.tx() as conn:
-            for t in tasks[1:]:
-                if (t["grupo_de"] or t["op_id"]) != lead_id:
-                    db.join_group(conn, t["op_id"], lead_id)
+        actions.group(chosen)
     except db.GroupError as exc:
         with db.tx() as conn:
             flash(conn, None, f"nao agrupei: {exc}", "erro")
-    scheduler.evaluate()
-    scheduler.kick("areas")
-    scheduler.kick("dispatch")
     return back(request)
 
 
@@ -244,14 +339,10 @@ def group_selected(request: Request, ids: str = Form(...)):
 def join_group(request: Request, op_id: int, com: int = Form(...)):
     """Agrupa a task com a #`com`: implementadas juntas, no mesmo branch e MR."""
     try:
-        with db.tx() as conn:
-            db.join_group(conn, op_id, com)
+        actions.join(op_id, com)
     except db.GroupError as exc:
         with db.tx() as conn:
             flash(conn, op_id, f"nao agrupei: {exc}", "erro")
-    scheduler.evaluate()
-    scheduler.kick("areas")
-    scheduler.kick("dispatch")
     return back(request)
 
 
@@ -259,13 +350,10 @@ def join_group(request: Request, op_id: int, com: int = Form(...)):
 def leave_group(request: Request, op_id: int):
     """Membro: sai do grupo. Lider: desfaz o grupo inteiro."""
     try:
-        with db.tx() as conn:
-            db.leave_group(conn, op_id)
+        actions.ungroup(op_id)
     except db.GroupError as exc:
         with db.tx() as conn:
             flash(conn, op_id, f"nao desfiz o grupo: {exc}", "erro")
-    scheduler.evaluate()
-    scheduler.kick("dispatch")
     return back(request)
 
 
@@ -301,14 +389,10 @@ def reestimate(request: Request, op_id: int):
 @app.post("/task/{op_id}/deps")
 def add_dep(request: Request, op_id: int, depende_de: int = Form(...)):
     try:
-        op.add_dependency(op_id, depende_de)
-        op_sync.refresh_dependencies(op_id)
-        msg, kind = f"dependencia criada no OpenProject: segue #{depende_de}", "info"
+        actions.add_dependency(op_id, depende_de)
     except op.OpError as exc:
-        msg, kind = f"nao criei a dependencia: {exc}", "erro"
-    with db.tx() as conn:
-        flash(conn, op_id, msg, kind)
-    scheduler.evaluate()
+        with db.tx() as conn:
+            flash(conn, op_id, f"nao criei a dependencia: {exc}", "erro")
     return back(request)
 
 
@@ -352,10 +436,21 @@ def task_detail(request: Request, op_id: int):
         "dependentes": db.query("SELECT d.task_id, t.subject, t.state FROM dep d "
                                 "JOIN task t ON t.op_id = d.task_id WHERE d.depende_de = ?",
                                 (op_id,)),
-        "runs": db.query("SELECT * FROM run WHERE task_id = ? ORDER BY id DESC", (lead_id,)),
+        "runs": db.query("SELECT * FROM run WHERE task_id = ? AND kind NOT IN ('areas', 'revisao') "
+                         "ORDER BY id DESC", (lead_id,)),
+        "custo": db.one("SELECT SUM(cost_usd) AS total, COUNT(cost_usd) AS n FROM run "
+                        "WHERE task_id = ?", (lead_id,)),
         "events": db.query("SELECT * FROM event WHERE task_id = ? ORDER BY id DESC LIMIT 60",
                            (op_id,)),
         "live": runner.is_live(lead_id),
+        "pipe": db.pipeline_of(lead),
+        "perguntas": db.json_of(lead, "perguntas") or {},
+        "check": db.json_of(lead, "verificacao"),
+        "conflito": db.conflict_of(lead),
+        "conflict_fix": runner.CONFLICT_FIX,
+        "revisao": db.json_of(lead, "revisao"),
+        "pipe_error": merge_watch.api_errors.get(lead["project"]),
+        "pipeline_fix": runner.PIPELINE_FIX,
     }
     ctx["last_run"] = ctx["runs"][0] if ctx["runs"] else None
     return templates.TemplateResponse(request, "task.html", ctx)
@@ -369,12 +464,21 @@ def _short(value, size=140):
 
 def format_event(ev):
     """Uma linha legivel por evento do stream-json do Claude (None = omitir)."""
+    if not isinstance(ev, dict):
+        return None
     kind = ev.get("type")
+    msg = ev.get("message")
+    content = msg.get("content") if isinstance(msg, dict) else None
+    content = content if isinstance(content, list) else []
     if kind == "system" and ev.get("subtype") == "init":
         return f"sessao iniciada ({ev.get('model', '?')})"
+    if kind == "system" and ev.get("subtype") == "permission_denied":
+        return f"! permissao negada ({ev.get('tool_name', '?')}): {_short(msg or '', 300)}"
     if kind == "assistant":
         out = []
-        for block in ev.get("message", {}).get("content", []):
+        for block in content:
+            if not isinstance(block, dict):
+                continue
             if block.get("type") == "text" and block["text"].strip():
                 out.append(block["text"].strip())
             elif block.get("type") == "tool_use":
@@ -384,7 +488,7 @@ def format_event(ev):
                 out.append(f"> {block['name']}: {_short(arg)}")
         return "\n".join(out) or None
     if kind == "user":
-        for block in ev.get("message", {}).get("content", []) or []:
+        for block in content:
             if isinstance(block, dict) and block.get("is_error"):
                 return f"! erro na ferramenta: {_short(block.get('content', ''))}"
         return None
@@ -398,29 +502,45 @@ def format_event(ev):
 @app.get("/task/{op_id}/log/stream")
 def log_stream(request: Request, op_id: int):
     op_id = db.lead_of(op_id)
-    run = db.one("SELECT * FROM run WHERE task_id = ? AND kind = 'agente' "
+    run = db.one("SELECT * FROM run WHERE task_id = ? AND kind NOT IN ('areas', 'revisao') "
                  "ORDER BY id DESC LIMIT 1", (op_id,))
     start = int(request.headers.get("last-event-id") or 0)
+    terminal = bool(run) and run["kind"] == "terminal"
+
+    def live():
+        # no terminal o app nao ve o processo: acompanha enquanto a task estiver executando
+        if terminal:
+            return (db.get_task(op_id) or {}).get("state") == "executando"
+        return runner.is_live(op_id)
+
+    def find_log():
+        if terminal:
+            return runner.session_log(run, (db.get_task(op_id) or {}).get("worktree_path"))
+        return Path(run["log_path"]) if run["log_path"] else None
 
     def gen():
-        if not run or not run["log_path"]:
+        if not run:
             yield "event: fim\ndata: sem execucao do agente\n\n"
             return
-        path = Path(run["log_path"])
-        n = 0
-        for _ in range(30):
-            if path.exists():
+        n, waited = 0, 0
+        while True:
+            path = find_log()
+            if path and path.exists():
                 break
-            time.sleep(1)
-        else:
-            yield "event: fim\ndata: log nao encontrado\n\n"
-            return
+            if terminal and not waited:
+                yield "data: aguardando a sessao: rode o comando acima no seu terminal...\n\n"
+            waited += 1
+            if not live() or (not terminal and waited > 30):
+                yield "event: fim\ndata: log nao encontrado\n\n"
+                return
+            yield ": ping\n\n"
+            time.sleep(2 if terminal else 1)
         with open(path, encoding="utf-8", errors="replace") as fh:
             idle = 0
             while True:
                 line = fh.readline()
                 if not line:
-                    if not runner.is_live(op_id):
+                    if not live():
                         idle += 1
                         if idle > 2:
                             yield "event: fim\ndata: fim\n\n"
@@ -442,6 +562,143 @@ def log_stream(request: Request, op_id: int):
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache"})
+
+
+# --- console ---------------------------------------------------------------
+
+def render_chat_text(text):
+    """Markdown minimo da resposta: escapa, **negrito**, `codigo` e #id vira link da task."""
+    out = str(escape(text or ""))
+    out = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", out)
+    out = re.sub(r"\*\*([^*\n]+)\*\*", r"<b>\1</b>", out)
+    out = re.sub(r"(?<![\w&/])#(\d+)\b", r'<a href="/task/\1">#\1</a>', out)
+    return Markup(out)
+
+
+templates.env.filters["chat"] = render_chat_text
+templates.env.globals["describe_acao"] = console.describe
+
+
+def console_context(chat_id=None):
+    cfg = config.load()
+    chats = db.query("SELECT * FROM chat ORDER BY id DESC LIMIT 40")
+    chat = console.get(chat_id) if chat_id else None
+    return {"cfg": cfg, "chats": chats, "chat": chat,
+            "msgs": console.messages(chat["id"]) if chat else [],
+            "busy": bool(chat) and console.is_busy(chat["id"]),
+            "busy_ids": {c["id"] for c in chats if console.is_busy(c["id"])},
+            "started": console.turn_started(chat["id"]) if chat else None,
+            "projetos": sorted(cfg["projetos"])}
+
+
+@app.get("/console", response_class=HTMLResponse)
+def console_home(request: Request):
+    last = db.one("SELECT id FROM chat ORDER BY id DESC LIMIT 1")
+    if last:
+        return RedirectResponse(f"/console/{last['id']}", status_code=303)
+    return templates.TemplateResponse(request, "console.html", console_context())
+
+
+@app.post("/console/nova")
+def console_new(projeto: str = Form("")):
+    chat_id = console.create(projeto.strip() or None)
+    return RedirectResponse(f"/console/{chat_id}", status_code=303)
+
+
+@app.get("/console/{chat_id}", response_class=HTMLResponse)
+def console_chat(request: Request, chat_id: int):
+    ctx = console_context(chat_id)
+    if not ctx["chat"]:
+        return RedirectResponse("/console", status_code=303)
+    return templates.TemplateResponse(request, "console.html", ctx)
+
+
+@app.post("/console/{chat_id}/msg")
+def console_send(chat_id: int, texto: str = Form("")):
+    try:
+        console.send(chat_id, texto)
+    except console.ConsoleError:
+        pass                # mensagem vazia ou turno em andamento: a tela ja mostra
+    return RedirectResponse(f"/console/{chat_id}", status_code=303)
+
+
+@app.post("/console/{chat_id}/cancelar")
+def console_cancel(chat_id: int):
+    console.cancel(chat_id)
+    return RedirectResponse(f"/console/{chat_id}", status_code=303)
+
+
+@app.post("/console/{chat_id}/apagar")
+def console_delete(chat_id: int):
+    console.delete(chat_id)
+    return RedirectResponse("/console", status_code=303)
+
+
+@app.post("/console/{chat_id}/acao/{msg_id}/{index}")
+def console_apply(chat_id: int, msg_id: int, index: int):
+    try:
+        console.apply(msg_id, index)
+    except console.ConsoleError:
+        pass
+    return RedirectResponse(f"/console/{chat_id}#m{msg_id}", status_code=303)
+
+
+@app.post("/console/{chat_id}/acao/{msg_id}")
+def console_apply_all(chat_id: int, msg_id: int):
+    console.apply_all(msg_id)
+    return RedirectResponse(f"/console/{chat_id}#m{msg_id}", status_code=303)
+
+
+@app.get("/console/{chat_id}/stream")
+def console_stream(chat_id: int):
+    """Progresso do turno em andamento (ferramentas que o agente usa)."""
+
+    def gen():
+        path = None
+        yield "event: fase\ndata: iniciando o agente\n\n"
+        while console.is_busy(chat_id):
+            path = console.current_log(chat_id)
+            if path and path.exists():
+                break
+            yield ": ping\n\n"
+            time.sleep(0.5)
+        if not path or not path.exists():
+            yield "event: fim\ndata: fim\n\n"
+            return
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            while True:
+                line = fh.readline()
+                if not line:
+                    if not console.is_busy(chat_id):
+                        yield "event: fim\ndata: fim\n\n"
+                        return
+                    yield ": ping\n\n"
+                    time.sleep(0.5)
+                    continue
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                fase, lines = console.progress(ev)
+                if fase:
+                    yield f"event: fase\ndata: {fase}\n\n"
+                for text in lines:
+                    yield "".join(f"data: {l}\n" for l in text.splitlines()) + "\n"
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache"})
+
+
+# --- custos ----------------------------------------------------------------
+
+@app.get("/custos", response_class=HTMLResponse)
+def costs_page(request: Request):
+    runs = db.query("SELECT r.task_id, r.kind, r.started_at, r.cost_usd, t.project, t.subject, "
+                    "t.state FROM run r JOIN task t ON t.op_id = r.task_id "
+                    "WHERE r.cost_usd IS NOT NULL")
+    chats = db.query("SELECT m.at AS started_at, m.cost_usd, c.project FROM chat_msg m "
+                     "JOIN chat c ON c.id = m.chat_id WHERE m.cost_usd IS NOT NULL")
+    return templates.TemplateResponse(request, "custos.html", costs.summary(runs, chats))
 
 
 # --- configuracao ----------------------------------------------------------
@@ -466,15 +723,28 @@ def save_global(request: Request, max_paralelo: int = Form(...), modo_padrao: st
                 poll_op_min: int = Form(...), poll_merge_min: int = Form(...),
                 worktree_root: str = Form(...), branch_pattern: str = Form(...),
                 em_andamento: str = Form(...), desenvolvido: str = Form(...),
-                liberam_dependentes: str = Form(""), gitlab_url: str = Form(""),
-                gitlab_token_env: str = Form("GITLAB_TOKEN")):
+                liberam_dependentes: str = Form(""), fora_backlog: str = Form(""),
+                gitlab_url: str = Form(""),
+                gitlab_token_env: str = Form("GITLAB_TOKEN"),
+                timeout_min: float = Form(config.DEFAULTS["timeout_min"]),
+                max_custo_usd: float = Form(config.DEFAULTS["max_custo_usd"]),
+                silencio_min: float = Form(config.DEFAULTS["silencio_min"]),
+                modelo_areas: str = Form(""), modelo_implementar: str = Form(""),
+                modelo_pedido: str = Form(""), modelo_console: str = Form(""),
+                modelo_revisor: str = Form(""), trava_areas: str = Form("")):
     cfg = config.load()
+    cfg["modelos"] = {"areas": modelo_areas.strip(), "implementar": modelo_implementar.strip(),
+                      "pedido": modelo_pedido.strip(), "console": modelo_console.strip(),
+                      "revisor": modelo_revisor.strip()}
     cfg.update(max_paralelo=max(1, max_paralelo), modo_padrao=modo_padrao,
+               timeout_min=max(0, timeout_min), max_custo_usd=max(0, max_custo_usd),
+               silencio_min=max(0, silencio_min), trava_areas=bool(trava_areas),
                poll_op_min=max(1, poll_op_min), poll_merge_min=max(1, poll_merge_min),
                worktree_root=worktree_root.strip(), branch_pattern=branch_pattern.strip())
     cfg["status"].update(em_andamento=em_andamento.strip(), desenvolvido=desenvolvido.strip(),
                          liberam_dependentes=[s.strip() for s in liberam_dependentes.split(",")
-                                              if s.strip()])
+                                              if s.strip()],
+                         fora_backlog=[s.strip() for s in fora_backlog.split(",") if s.strip()])
     cfg["hosts"].setdefault("gitlab", {}).update(url=gitlab_url.strip(),
                                                  token_env=gitlab_token_env.strip())
     config.save(cfg)
@@ -486,6 +756,12 @@ def save_project(request: Request, key: str = Form(...), path: str = Form(...),
                  base: str = Form(""), host: str = Form(""), remote_project: str = Form(""),
                  mr_via: str = Form(""), prompt: str = Form(""),
                  permission_mode: str = Form("acceptEdits"), allowed_tools: str = Form(""),
+                 check_cmd: str = Form(""), worktree_links: str = Form(""),
+                 revisor: str = Form(""), pipeline_auto: str = Form(""),
+                 pipeline_tentativas: int = Form(config.PROJECT_DEFAULTS["pipeline_tentativas"]),
+                 revisor_rodadas: int = Form(config.PROJECT_DEFAULTS["revisor_rodadas"]),
+                 check_timeout_min: float = Form(config.PROJECT_DEFAULTS["check_timeout_min"]),
+                 check_tentativas: int = Form(config.PROJECT_DEFAULTS["check_tentativas"]),
                  detectar: str = Form("")):
     cfg = config.load()
     path = path.strip().replace("\\", "/")
@@ -495,7 +771,13 @@ def save_project(request: Request, key: str = Form(...), path: str = Form(...),
     else:
         entry.update(base=base.strip() or "main", host=host or "plain",
                      remote_project=remote_project.strip(), mr_via=mr_via, prompt=prompt.strip(),
-                     permission_mode=permission_mode,
+                     permission_mode=permission_mode, check_cmd=check_cmd.strip(),
+                     check_timeout_min=max(0.01, check_timeout_min),
+                     check_tentativas=max(0, check_tentativas),
+                     revisor=bool(revisor), revisor_rodadas=max(0, revisor_rodadas),
+                     pipeline_auto=bool(pipeline_auto),
+                     pipeline_tentativas=max(0, pipeline_tentativas),
+                     worktree_links=[s.strip() for s in worktree_links.split(",") if s.strip()],
                      allowed_tools=[s.strip() for s in allowed_tools.split(",") if s.strip()]
                      or config.PROJECT_DEFAULTS["allowed_tools"])
     cfg["projetos"][key.strip()] = {**cfg["projetos"].get(key.strip(), {}), **entry}

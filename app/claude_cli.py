@@ -9,6 +9,13 @@ def binary():
     return os.environ.get("CLAUDE_BIN") or shutil.which("claude") or "claude"
 
 
+def model_args(kind):
+    """`--model` do tipo de execucao (areas | implementar | pedido | console | revisor), se configurado."""
+    from . import config
+    model = str(config.load()["modelos"].get(kind) or "").strip()
+    return ["--model", model] if model else []
+
+
 def extract_json(text):
     """Ultimo objeto JSON valido no texto (bloco ```json``` ou linha solta)."""
     if not text:

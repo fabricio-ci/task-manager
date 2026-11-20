@@ -15,6 +15,7 @@
           {% else %}<span class="badge ok">liberada</span>{% endif %}
         {% endif %}
         {% if lead.alert %}<span class="badge alert">{{ lead.alert }}</span>{% endif %}
+        {% if pipe and lead.state == 'mr_aberto' %}<a class="badge {{ {'falhou': 'bad', 'rodando': 'run', 'passou': 'ok'}.get(pipe.status, 'blocked') }}" {% if pipe.url %}href="{{ pipe.url }}" target="_blank" rel="noopener"{% endif %} title="Pipeline do MR">pipeline {{ pipe.status }}</a>{% endif %}
       </p>
     </div>
     <div class="links">
@@ -37,8 +38,11 @@
     {% if lead.state == 'falhou' %}
       <form method="post" action="/task/{{ lead.op_id }}/retentar"><button>Devolver para a fila</button></form>
     {% endif %}
-    {% if lead.state == 'executando' %}
+    {% if lead.state in ('executando', 'aguardando') %}
       <form method="post" action="/task/{{ lead.op_id }}/cancelar" onsubmit="return confirm('Cancelar a execução da #{{ lead.op_id }}?')"><button class="danger">{{ 'Cancelar agente' if live else 'Desistir (voltar como falhou)' }}</button></form>
+    {% endif %}
+    {% if lead.state == 'mr_aberto' %}
+      <form method="post" action="/task/{{ lead.op_id }}/mr/verificar"><button title="Consulta o MR e o pipeline agora, sem esperar o próximo ciclo">Verificar MR e pipeline agora</button></form>
     {% endif %}
     {% if lead.state in ('executando', 'falhou') %}
       <form method="post" action="/task/{{ lead.op_id }}/mr-aberto" class="inline">
@@ -62,6 +66,90 @@
       </label>
     </form>
   </section>
+
+  {% if lead.state == 'aguardando' %}
+  <section class="panel" id="decisao">
+    <h2>O agente precisa de uma decisão sua <span class="muted small">{{ perguntas.em|idade }}</span></h2>
+    <p class="muted small">Ele parou antes de implementar esta parte. A resposta retoma a mesma sessão, do ponto em que parou;
+      até lá a task não ocupa vaga de execução, mas continua reservando as áreas dela.</p>
+    <form method="post" action="/task/{{ lead.op_id }}/responder" class="decisao">
+      {% for q in perguntas.itens or [] %}
+      {% set qi = loop.index0 %}
+      <fieldset>
+        <legend>{{ loop.index }}. {{ q.pergunta }}</legend>
+        {% for o in q.opcoes %}
+        <label class="opt"><input type="radio" name="r{{ qi }}" value="{{ o }}" {{ 'checked' if o == q.padrao }}> {{ o }}{% if o == q.padrao %} <span class="badge ok">recomendada pelo agente</span>{% endif %}</label>
+        {% endfor %}
+        {% if q.padrao and q.padrao not in q.opcoes %}<p class="muted small">Recomendação do agente: {{ q.padrao }}</p>{% endif %}
+        <input name="o{{ qi }}" placeholder="{{ 'Outra resposta (substitui a opção marcada)' if q.opcoes else 'Sua resposta' }}" {{ 'required' if not q.opcoes and not q.padrao }}>
+      </fieldset>
+      {% endfor %}
+      <textarea name="texto" rows="2" placeholder="Observações para o agente (opcional)"></textarea>
+      <button class="primary">Responder e retomar</button>
+    </form>
+  </section>
+  {% endif %}
+
+  {% if check %}
+  <section class="panel" id="verificacao">
+    <h2>Verificação <span class="badge {{ 'ok' if check.ok else 'bad' }}">{{ 'passou' if check.ok else 'falhou' }}</span></h2>
+    <p class="muted small"><code>{{ check.cmd }}</code> · commit <code>{{ (check.sha or '?')[:8] }}</code> · {{ (check.em or '')[:16]|replace('T', ' ') }}{% if check.exit is not none %} · exit {{ check.exit }}{% endif %}</p>
+    {% if check.sujo %}<p class="card-note warn"><span class="ic sm">warning</span>Havia alterações sem commit no worktree: o resultado pode não valer para o que está no branch.</p>{% endif %}
+    {% if not check.ok %}<p class="card-note bad"><span class="ic sm">error</span>{{ check.motivo }}</p>{% endif %}
+    <details {{ 'open' if not check.ok }}><summary>Fim da saída</summary><pre class="log">{{ check.saida }}</pre></details>
+    <p class="muted small">Rodado pelo Task Manager no worktree depois de o agente dizer que terminou. Vale para o commit acima: se o branch mudou depois, o pipeline do MR é quem diz.</p>
+  </section>
+  {% endif %}
+
+  {% if revisao %}
+  <section class="panel" id="revisao">
+    <h2>Revisão independente <span class="badge {{ 'ok' if revisao.veredito == 'aprovar' else 'blocked' }}">{{ 'aprovou' if revisao.veredito == 'aprovar' else 'pede mudanças' }}</span></h2>
+    <p class="muted small">commit <code>{{ (revisao.sha or '?')[:8] }}</code> · {{ (revisao.em or '')[:16]|replace('T', ' ') }} · {{ revisao.rodada }}ª revisão{% if revisao.diff_cortado %} · o diff passou do limite e foi cortado{% endif %}</p>
+    {% if revisao.resumo %}<p>{{ revisao.resumo }}</p>{% endif %}
+    {% if revisao.achados %}
+    <ul class="achados">
+      {% for f in revisao.achados %}
+      <li><span class="badge {{ {'critico': 'bad', 'importante': 'blocked'}.get(f.gravidade, '') }}">{{ f.gravidade }}</span>
+        {% if f.arquivo %}<code>{{ f.arquivo }}</code>{% endif %} {{ f.descricao }}
+        <div class="muted small">Evidência: {{ f.evidencia }}</div></li>
+      {% endfor %}
+    </ul>
+    {% else %}<p class="muted">Nenhum achado.</p>{% endif %}
+    {% if revisao.nao_verificado %}
+    <details><summary>O que o revisor não conferiu ({{ revisao.nao_verificado|length }})</summary>
+      <ul>{% for n in revisao.nao_verificado %}<li>{{ n }}</li>{% endfor %}</ul></details>
+    {% endif %}
+    <p class="muted small">Feita por outro agente, somente leitura, sobre o diff contra a base. É o mesmo modelo com outro
+      briefing: pega requisito esquecido e incoerência, não substitui a revisão do MR. Vale para o commit acima.</p>
+  </section>
+  {% endif %}
+
+  {% if lead.state in ('mr_aberto', 'falhou') and lead.branch %}
+  {% set pipe_failed = pipe and pipe.status == 'falhou' and lead.state == 'mr_aberto' %}
+  <section class="panel" id="agente">
+    <h2>Pedir ao agente da task</h2>
+    {% if pipe_failed %}
+    <p class="card-note bad"><span class="ic sm">error</span><span>O pipeline do MR falhou{% if pipe.jobs %} em:
+      {% for j in pipe.jobs %}{% if j.url %}<a href="{{ j.url }}" target="_blank" rel="noopener">{{ j.name }}</a>{% else %}{{ j.name }}{% endif %}{% if j.stage %} ({{ j.stage }}){% endif %}{{ ', ' if not loop.last }}{% endfor %}{% endif %}.
+      O pedido abaixo já leva esses jobs e o fim do log de cada um.</span></p>
+    {% endif %}
+    {% if conflito and lead.state == 'mr_aberto' %}
+    <p class="card-note bad"><span class="ic sm">call_merge</span><span>O MR está em conflito com a base em:
+      {% for f in conflito %}<code>{{ f }}</code>{{ ', ' if not loop.last }}{% endfor %}.
+      O pedido abaixo já leva esses arquivos e manda trazer a base por merge.</span></p>
+    {% endif %}
+    {% if pipe_error and lead.state == 'mr_aberto' %}
+    <p class="card-note warn"><span class="ic sm">visibility_off</span><span>O pipeline deste MR não está sendo monitorado: {{ pipe_error }}.
+      Se ele falhar, cole o erro no pedido abaixo.</span></p>
+    {% endif %}
+    <form method="post" action="/task/{{ lead.op_id }}/agente" class="composer">
+      <textarea name="texto" rows="3" required placeholder="Ex.: o teste X quebrou no pipeline, corrija · troque a validação Y por Z · por que você alterou o arquivo W?">{{ conflict_fix if conflito and lead.state == 'mr_aberto' }}{{ ' ' if conflito and pipe_failed }}{{ pipeline_fix if pipe_failed }}</textarea>
+      <button class="primary">Enviar ao agente</button>
+    </form>
+    <p class="muted small">Retoma a sessão do Claude que implementou a task, no mesmo worktree e branch: ele tem o
+      contexto do que fez. O que ele alterar vai para o mesmo MR; a resposta aparece em "Execução do agente".</p>
+  </section>
+  {% endif %}
 
   <section class="panel">
     <h2>Grupo <span class="muted small">(mesmo branch e mesmo MR)</span></h2>
@@ -99,7 +187,8 @@
     <h2>Rodar no seu terminal (PowerShell)</h2>
     <pre class="cmd" id="cmd">{{ last_run.result }}</pre>
     <button onclick="navigator.clipboard.writeText(document.getElementById('cmd').innerText)">Copiar comando</button>
-    <p class="muted small">Quando o MR for aberto, o Task Manager detecta sozinho e move a task para "MR aberto".</p>
+    <p class="muted small">Quando o MR for aberto, o Task Manager detecta sozinho e move a task para "MR aberto".
+      {% if last_run.session_id %}Se a sessão já foi aberta, retome com <code>claude --resume {{ last_run.session_id }}</code>.{% endif %}</p>
   </section>
   {% endif %}
 
@@ -111,7 +200,7 @@
       <p class="muted small">Duas tasks do mesmo projeto não rodam juntas se uma área contiver a outra. <code>*</code> = repo inteiro.</p>
       <ul class="area-list">
       {% for a in areas %}
-        <li><code class="chip chip-{{ a.origem }}">{{ a.path }}</code>
+        <li>{% if area_external(a.path) %}<code class="chip chip-ext" title="contexto externo (ex.: vault de decisoes): nao bloqueia outras tasks">{{ a.path.rstrip('/').split('/')[-1] or a.path }} (contexto)</code>{% else %}<code class="chip chip-{{ a.origem }}">{{ a.path }}</code>{% endif %}
           <span class="muted small">{{ a.origem }}{% if a.nota %} · {{ a.nota }}{% endif %}</span>
           <form method="post" action="/task/{{ t.op_id }}/areas/{{ a.id }}/remover" class="inline"><button class="ghost tiny" title="remover">×</button></form>
         </li>
@@ -153,15 +242,20 @@
     </section>
   </div>
 
-  <section class="panel">
+  <section class="panel" id="execucao">
     <h2>Execução do agente {% if live %}<span class="badge ok">rodando</span>{% endif %}</h2>
-    {% if last_run and last_run.kind == 'agente' %}
+    {% if last_run and last_run.kind in ('agente', 'correcao') %}
       <p class="muted small">Sessão <code>{{ last_run.session_id }}</code>
         {% if last_run.cost_usd %} · US$ {{ '%.2f'|format(last_run.cost_usd) }}{% endif %}
+        {% if custo.total and custo.n > 1 %} · <a href="/custos" title="Custo estimado pelo Claude Code, somando implementação, pedidos, correções e estimativa de áreas">total da task US$ {{ '%.2f'|format(custo.total) }} em {{ custo.n }} execuções</a>{% endif %}
         {% if t.worktree_path %} · worktree <code>{{ t.worktree_path }}</code>{% endif %}</p>
       {% if not live and t.worktree_path %}
       <p class="muted small">Retomar no terminal: <code>cd "{{ t.worktree_path }}"; claude --resume {{ last_run.session_id }}</code></p>
       {% endif %}
+      <pre id="log" class="log" data-src="/task/{{ t.op_id }}/log/stream"></pre>
+    {% elif last_run and last_run.kind == 'terminal' %}
+      <p class="muted small">Sessão no seu terminal{% if lead.state == 'executando' %}: o log abaixo acompanha o transcript do Claude Code{% endif %}
+        {% if t.worktree_path %} · worktree <code>{{ t.worktree_path }}</code>{% endif %}</p>
       <pre id="log" class="log" data-src="/task/{{ t.op_id }}/log/stream"></pre>
     {% else %}
       <p class="muted">Ainda não houve execução do agente.</p>

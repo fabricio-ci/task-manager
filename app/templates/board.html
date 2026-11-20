@@ -1,21 +1,28 @@
 {% extends "base.html" %}
 {% block content %}
 <section class="toolbar">
-  <form method="post" action="/sync"><button>Sincronizar OpenProject</button></form>
-  <form method="post" action="/modo" class="mode">
-    <span>Disparo:</span>
+  <form method="post" action="/sync"><button class="primary"><span class="ic sm">sync</span>Sincronizar OpenProject</button></form>
+  <form method="post" action="/modo" class="seg" title="Disparo padrão das tasks liberadas na fila">
     <button name="modo" value="manual" class="{{ 'on' if cfg.modo_padrao == 'manual' }}">Manual</button>
     <button name="modo" value="auto" class="{{ 'on' if cfg.modo_padrao == 'auto' }}">Automático</button>
   </form>
-  <form method="post" action="/grupo" id="grupo-form" class="mode">
+  <form method="post" action="/grupo" id="grupo-form">
     <input type="hidden" name="ids">
-    <button disabled title="Marque 2 ou mais cards (backlog, fila ou falhou) do mesmo projeto: viram um grupo, com um branch e um MR só">Agrupar selecionadas (<span>0</span>)</button>
+    <button disabled title="Marque 2 ou mais cards (backlog, fila ou falhou) do mesmo projeto: viram um grupo, com um branch e um MR só"><span class="ic sm">layers</span>Agrupar selecionadas (<span>0</span>)</button>
   </form>
-  <span class="muted">Executando <b>{{ running }}</b> de {{ cfg.max_paralelo }}</span>
+  <span class="meter" title="Tasks executando agora / máximo em paralelo">Executando: <b>{{ running }} de {{ cfg.max_paralelo }}</b>
+    {% if cfg.max_paralelo <= 10 %}<span class="dots">{% for i in range(cfg.max_paralelo) %}<i class="{{ 'on' if i < running }}"></i>{% endfor %}</span>{% endif %}
+  </span>
+  <label class="search">
+    <span class="ic sm">search</span>
+    <input type="search" id="filtro" class="filtro" placeholder="Filtrar: 350, 213 · auth alta" aria-label="Filtrar tarefas"
+           title="Palavras juntas: todas precisam aparecer no card. Vírgula separa alternativas (mostra o que bater com qualquer uma). Números são ids: '350 213 214' mostra as três. Esc limpa; / foca o campo." autocomplete="off">
+    <kbd>/</kbd>
+  </label>
 </section>
 
 {% if unmapped %}
-<p class="notice">Nenhum projeto configurado. Vá em <a href="/config">Configuração</a> e aponte o repositório de cada projeto do OpenProject.</p>
+<p class="notice"><span class="ic">info</span>Nenhum projeto configurado. Vá em <a href="/config">Configuração</a> e aponte o repositório de cada projeto do OpenProject.</p>
 {% endif %}
 
 <div id="board" hx-get="/partials/board" hx-trigger="every 10s" hx-swap="innerHTML">
