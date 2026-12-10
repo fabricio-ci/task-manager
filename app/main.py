@@ -146,8 +146,10 @@ def board_context():
         t["pipe_error"] = merge_watch.api_errors.get(t["project"])
     running = sum(1 for t in tasks if t["state"] == "executando" and not t["grupo_de"])
     events = db.query("SELECT * FROM event ORDER BY id DESC LIMIT 12")
+    # Opcoes do filtro por projeto: os configurados e os que ainda tem task no quadro.
+    projetos = sorted(set(cfg["projetos"]) | {t["project"] for t in tasks})
     return {"columns": COLUMNS, "cols": cols, "cfg": cfg, "running": running,
-            "events": events, "unmapped": not cfg["projetos"]}
+            "events": events, "unmapped": not cfg["projetos"], "projetos": projetos}
 
 
 @app.get("/", response_class=HTMLResponse)

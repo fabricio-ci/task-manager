@@ -27,7 +27,7 @@
       {% set status_cls = ('is-blocked' if t.block_reason else 'is-ok') if key == 'fila' else '' %}
       {% set pipe_failed = key == 'mr_aberto' and t.pipe and t.pipe.status == 'falhou' %}
       {% set conflicted = key == 'mr_aberto' and t.conflito %}
-      <li class="card {{ status_cls }}{% if t.alert or pipe_failed or conflicted %} has-alert{% endif %}{% if t.membros %} is-group{% endif %}" data-id="{{ t.op_id }}"
+      <li class="card {{ status_cls }}{% if t.alert or pipe_failed or conflicted %} has-alert{% endif %}{% if t.membros %} is-group{% endif %}" data-id="{{ t.op_id }}" data-projeto="{{ t.project }}"
           data-ids="{{ t.op_id }}{% for m in t.membros or [] %} {{ m.op_id }}{% endfor %}"
           data-busca="#{{ t.op_id }} {{ t.subject }} {{ t.project }} {{ t.assignee }} {{ t.op_status }} {{ t.priority }}{% for m in t.membros or [] %} #{{ m.op_id }} {{ m.subject }} {{ m.assignee }}{% endfor %}">
         <div class="card-head">

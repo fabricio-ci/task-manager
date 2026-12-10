@@ -47,6 +47,7 @@
   // se bater com qualquer uma. Dentro de uma alternativa as palavras valem juntas;
   // numero e id exato, e uma alternativa so de numeros e lista de ids ("350 213 214").
   const filtro = document.getElementById("filtro");
+  const filtroProj = document.getElementById("filtro-projeto");
   const norm = (s) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
   const isId = (w) => /^#?\d+$/.test(w);
 
@@ -64,18 +65,21 @@
   }
 
   function applyFilter() {
-    if (!filtro) return;
-    const alts = parseFilter(filtro.value);
+    if (!filtro && !filtroProj) return;
+    const alts = filtro ? parseFilter(filtro.value) : [];
     const terms = alts.length ? alts : null;
+    const proj = filtroProj ? filtroProj.value : "";
+    const active = terms || proj;
     document.querySelectorAll(".col").forEach((col) => {
       let shown = 0;
       col.querySelectorAll(".card").forEach((card) => {
-        const ok = !terms || terms.some((words) => matches(card, words));
+        const ok = (!proj || card.dataset.projeto === proj)
+          && (!terms || terms.some((words) => matches(card, words)));
         card.hidden = !ok;
         if (ok) shown += 1;
       });
       const count = col.querySelector(".count");
-      if (count) count.textContent = terms ? `${shown}/${count.dataset.total}` : count.dataset.total;
+      if (count) count.textContent = active ? `${shown}/${count.dataset.total}` : count.dataset.total;
     });
   }
 
@@ -95,6 +99,18 @@
       ev.preventDefault();
       filtro.focus();
       filtro.select();
+    });
+  }
+
+  if (filtroProj) {
+    try {
+      const salvo = sessionStorage.getItem("tm-filtro-projeto") || "";
+      // projeto que saiu da configuracao nao fica preso no filtro
+      if ([...filtroProj.options].some((o) => o.value === salvo)) filtroProj.value = salvo;
+    } catch (e) { /* sem storage */ }
+    filtroProj.addEventListener("change", () => {
+      try { sessionStorage.setItem("tm-filtro-projeto", filtroProj.value); } catch (e) { /* sem storage */ }
+      applyFilter();
     });
   }
 

@@ -116,6 +116,10 @@ form.inline { display: inline-flex; gap: 6px; align-items: center; margin: 4px 6
 .search .ic { position: absolute; left: 8px; color: var(--muted); pointer-events: none; }
 .search kbd { position: absolute; right: 6px; pointer-events: none; }
 .toolbar .filtro { width: min(300px, 70vw); padding-left: 28px; padding-right: 24px; }
+.proj-filter { position: relative; margin-left: auto; display: flex; align-items: center; }
+.proj-filter .ic { position: absolute; left: 8px; color: var(--muted); pointer-events: none; }
+.proj-filter select { padding-left: 28px; max-width: 220px; }
+.proj-filter + .search { margin-left: 0; }
 .card[hidden] { display: none; }
 .notice { display: flex; gap: 8px; align-items: center; background: var(--warn-bg); color: var(--warn);
   padding: 10px 14px; border-radius: 8px; }

@@ -13,6 +13,15 @@
   <span class="meter" title="Tasks executando agora / máximo em paralelo">Executando: <b>{{ running }} de {{ cfg.max_paralelo }}</b>
     {% if cfg.max_paralelo <= 10 %}<span class="dots">{% for i in range(cfg.max_paralelo) %}<i class="{{ 'on' if i < running }}"></i>{% endfor %}</span>{% endif %}
   </span>
+  {% if projetos %}
+  <label class="proj-filter" title="Mostra só as tasks deste projeto (combina com a busca)">
+    <span class="ic sm">folder</span>
+    <select id="filtro-projeto" aria-label="Filtrar por projeto">
+      <option value="">Todos os projetos</option>
+      {% for p in projetos %}<option value="{{ p }}">{{ p }}</option>{% endfor %}
+    </select>
+  </label>
+  {% endif %}
   <label class="search">
     <span class="ic sm">search</span>
     <input type="search" id="filtro" class="filtro" placeholder="Filtrar: 350, 213 · auth alta" aria-label="Filtrar tarefas"
