@@ -438,6 +438,9 @@ def task_detail(request: Request, op_id: int):
         "dependentes": db.query("SELECT d.task_id, t.subject, t.state FROM dep d "
                                 "JOIN task t ON t.op_id = d.task_id WHERE d.depende_de = ?",
                                 (op_id,)),
+        "pai": db.get_task(task["parent_id"]) if task["parent_id"] else None,
+        "filhas": db.query("SELECT op_id, subject, state, op_status, assignee FROM task "
+                           "WHERE parent_id = ? ORDER BY state = 'fechada', op_id", (op_id,)),
         "runs": db.query("SELECT * FROM run WHERE task_id = ? AND kind NOT IN ('areas', 'revisao') "
                          "ORDER BY id DESC", (lead_id,)),
         "custo": db.one("SELECT SUM(cost_usd) AS total, COUNT(cost_usd) AS n FROM run "

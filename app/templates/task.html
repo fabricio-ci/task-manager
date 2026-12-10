@@ -151,6 +151,33 @@
   </section>
   {% endif %}
 
+  {% if t.parent_id or filhas %}
+  <section class="panel" id="hierarquia">
+    <h2>Hierarquia <span class="muted small">(pai e filhas no OpenProject)</span></h2>
+    {% if t.parent_id %}
+    <p>Filha de
+      {% if pai %}<a href="/task/{{ pai.op_id }}">#{{ pai.op_id }}</a> {{ pai.subject }}
+        <span class="badge state-{{ pai.state }}">{{ pai.state|replace('_', ' ') }}</span>
+      {% else %}{% set pl = op_link(t.parent_id) %}{% if pl %}<a href="{{ pl }}" target="_blank" rel="noopener">#{{ t.parent_id }}</a>{% else %}#{{ t.parent_id }}{% endif %} {{ t.parent_subject }}
+        <span class="muted small">(fora do Task Manager)</span>
+      {% endif %}
+    </p>
+    {% endif %}
+    {% if filhas %}
+    <ul class="dep-list">
+    {% for f in filhas %}
+      <li><span class="badge state-{{ f.state }}">{{ f.state|replace('_', ' ') }}</span>
+        <a href="/task/{{ f.op_id }}">#{{ f.op_id }}</a> {{ f.subject }}
+        <span class="muted small">· {{ f.op_status }}{% if f.assignee %} · {{ f.assignee }}{% endif %}</span>
+      </li>
+    {% endfor %}
+    </ul>
+    <p class="muted small">{{ filhas|length }} filha{{ 's' if filhas|length > 1 }} importada{{ 's' if filhas|length > 1 }}.
+      Filhas que já estavam fechadas quando o Task Manager começou a sincronizar não aparecem aqui{% set opl = op_link(t.op_id) %}{% if opl %}: <a href="{{ opl }}" target="_blank" rel="noopener">veja todas no OpenProject</a>{% endif %}.</p>
+    {% endif %}
+  </section>
+  {% endif %}
+
   <section class="panel">
     <h2>Grupo <span class="muted small">(mesmo branch e mesmo MR)</span></h2>
     {% if grupo|length > 1 %}

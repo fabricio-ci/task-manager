@@ -49,7 +49,9 @@ CREATE TABLE IF NOT EXISTS task (
     links          TEXT,                 -- JSON: pastas do worktree que sao link para o repo
     conflito       TEXT,                 -- JSON: arquivos em conflito do MR com a base
     revisao        TEXT,                 -- JSON da ultima revisao independente da entrega
-    pipe_auto      TEXT                  -- JSON: correcoes automaticas do pipeline ja feitas
+    pipe_auto      TEXT,                 -- JSON: correcoes automaticas do pipeline ja feitas
+    parent_id      INTEGER,              -- task pai na hierarquia do OpenProject (NULL = sem pai)
+    parent_subject TEXT DEFAULT ''       -- titulo do pai (ele pode nao estar no Task Manager)
 );
 CREATE TABLE IF NOT EXISTS area (
     id       INTEGER PRIMARY KEY,
@@ -120,6 +122,8 @@ MIGRATIONS = [
     ("task", "conflito", "TEXT"),       # JSON: arquivos em conflito do MR com a base
     ("task", "revisao", "TEXT"),        # JSON da ultima revisao independente
     ("task", "pipe_auto", "TEXT"),      # JSON: correcoes automaticas do pipeline ja feitas
+    ("task", "parent_id", "INTEGER"),   # pai na hierarquia do OpenProject
+    ("task", "parent_subject", "TEXT DEFAULT ''"),
 ]
 
 # Grupo = tasks implementadas juntas no mesmo branch/MR. O lider representa o
