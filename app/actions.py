@@ -4,14 +4,16 @@ Acoes de fila/execucao de um membro de grupo valem para o grupo: vao para o lide
 Erros de regra sobem como db.GroupError / op.OpError / ValueError; quem chama decide
 como mostrar.
 """
-from . import db, op, op_sync, scheduler
+from . import db, op, op_sync, scheduler, users
 
 
 def queue(op_id):
     op_id = db.lead_of(op_id)
     ranks = scheduler.priority_ranks()      # fora da transacao: pode chamar o OP
+    who = users.current()       # a estimativa de areas roda com o Claude de quem pos na fila
     with db.tx() as conn:
-        db.set_state(conn, op_id, "fila", queue_pos=scheduler.queue_pos_for(conn, op_id, ranks))
+        db.set_state(conn, op_id, "fila", queue_pos=scheduler.queue_pos_for(conn, op_id, ranks),
+                     **({"queued_by": who["op_user_id"]} if who else {}))
     scheduler.evaluate()
     scheduler.kick("areas")
     scheduler.kick("dispatch")

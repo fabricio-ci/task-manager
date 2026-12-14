@@ -10,7 +10,7 @@ import sys
 import threading
 from pathlib import Path
 
-from . import actions, claude_cli, config, db, gitutil, op
+from . import actions, claude_cli, config, db, gitutil, op, users
 from . import areas as area_rules
 
 LOG_DIR = db.DB_PATH.parent / "logs"
@@ -100,12 +100,15 @@ class ConsoleError(Exception):
 # --- retrato das tasks -------------------------------------------------------
 
 def _scope_tasks(project):
+    """Tasks abertas do escopo que o usuario corrente ve (dono da conversa)."""
     sql = f"SELECT * FROM task WHERE state NOT IN {HIDDEN_STATES}"
     params = ()
     if project:
         sql += " AND project = ?"
         params = (project,)
-    return db.query(sql + " ORDER BY project, state, queue_pos, op_id", params)
+    tasks = db.query(sql + " ORDER BY project, state, queue_pos, op_id", params)
+    seen = db.visible_ids(users.current(), tasks)
+    return [t for t in tasks if t["op_id"] in seen]
 
 
 def snapshot(project=None, with_description=True):
@@ -225,10 +228,10 @@ def build_prompt(chat, text, first):
 
 # --- conversa ----------------------------------------------------------------
 
-def create(project=None):
+def create(project=None, user_id=None):
     with db.tx() as conn:
-        cur = conn.execute("INSERT INTO chat (created_at, project) VALUES (?, ?)",
-                           (db.now(), project or None))
+        cur = conn.execute("INSERT INTO chat (created_at, project, user_id) VALUES (?, ?, ?)",
+                           (db.now(), project or None, user_id))
         return cur.lastrowid
 
 
@@ -371,7 +374,8 @@ def _cancelled(chat_id, slot):
 
 def _turn(chat_id, slot, prompt, log_path):
     try:
-        _run_claude(chat_id, slot, prompt, log_path)
+        with users.acting_as(users.get((get(chat_id) or {}).get("user_id"))):
+            _run_claude(chat_id, slot, prompt, log_path)
     except Exception as exc:  # noqa: BLE001 - erro vira mensagem na conversa
         if not _cancelled(chat_id, slot):
             _reply_error(chat_id, f"erro inesperado: {exc!r}")
@@ -399,7 +403,8 @@ def _run_claude(chat_id, slot, prompt, log_path):
         cmd += ["--resume", chat["session_id"]]
     proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                            errors="replace", creationflags=gitutil.NO_WINDOW)
+                            errors="replace", creationflags=gitutil.NO_WINDOW,
+                            env=users.subprocess_env())
     with _lock:
         slot["proc"] = proc
     if _cancelled(chat_id, slot):       # cancelado enquanto subia
@@ -480,6 +485,9 @@ def _execute(acao):
     missing = [f"#{i}" for i in ids if not db.get_task(i)]
     if missing:
         raise ValueError(f"nao estao no Task Manager: {', '.join(missing)}")
+    hidden = [f"#{i}" for i in ids if not db.can_see(users.current(), db.get_task(i))]
+    if hidden:
+        raise ValueError(f"tasks de outro usuario: {', '.join(hidden)}")
     if tipo == "agrupar":
         actions.group(ids)
     elif tipo == "desagrupar":

@@ -1,0 +1,39 @@
+{# Passo a passo para criar cada token do perfil. Variaveis: claude, git (mascarados ou None),
+   gitlab_url, op_url. Aberto enquanto o token correspondente nao esta configurado. #}
+{% macro ajuda_claude(aberto) %}
+<details class="token-help" {{ 'open' if aberto }}>
+  <summary>Como conseguir a credencial do Claude</summary>
+  <p>As tasks que você disparar rodam no servidor com esta credencial, e o custo delas cai na conta dela. Escolha uma:</p>
+  <ol>
+    <li><b>Assinatura do Claude (Pro, Max, Team ou Enterprise)</b>: no seu computador, com o Claude Code instalado,
+      rode <code>claude setup-token</code> no terminal. Ele abre o navegador para você entrar na sua conta e
+      imprime um token que começa com <code>sk-ant-oat</code> e vale por 1 ano. Cole esse token aqui.</li>
+    <li><b>API key do Console</b> (cobrança por uso): em <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com › Settings › API Keys</a>,
+      clique em <b>Create Key</b>, dê um nome (ex.: <code>task-manager</code>) e copie a chave, que começa com
+      <code>sk-ant-api</code>. Ela só aparece uma vez.</li>
+  </ol>
+  <p class="muted small">O tipo é reconhecido pelo começo do token. A API key é testada ao salvar; o token da assinatura é testado na primeira execução.</p>
+</details>
+{% endmacro %}
+
+{% macro ajuda_git(aberto, gitlab_url) %}
+<details class="token-help" {{ 'open' if aberto }}>
+  <summary>Como criar o token do GitLab ou do GitHub</summary>
+  <p>O agente usa este token para clonar, fazer push do branch e abrir o MR/PR no seu nome.</p>
+  <p><b>GitLab</b></p>
+  <ol>
+    <li>Abra {% if gitlab_url %}<a href="{{ gitlab_url.rstrip('/') }}/-/user_settings/personal_access_tokens" target="_blank" rel="noopener">{{ gitlab_url.rstrip('/') }}/-/user_settings/personal_access_tokens</a>{% else %}o GitLab, avatar › <b>Preferências</b> › <b>Access tokens</b>{% endif %}.</li>
+    <li>Clique em <b>Add new token</b>, dê um nome (ex.: <code>task-manager</code>) e uma data de expiração.</li>
+    <li>Marque os escopos <code>api</code> (abrir MR e ler o pipeline) e <code>write_repository</code> (push).</li>
+    <li>Clique em <b>Create personal access token</b> e copie o token (começa com <code>glpat-</code>). Ele só aparece uma vez.</li>
+  </ol>
+  <p><b>GitHub</b></p>
+  <ol>
+    <li>Abra <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com › Settings › Developer settings › Fine-grained tokens › Generate new token</a>.</li>
+    <li>Dê um nome, uma expiração e, em <b>Repository access</b>, escolha os repositórios dos projetos.</li>
+    <li>Em <b>Permissions › Repository</b>: <b>Contents</b> e <b>Pull requests</b> como <i>Read and write</i>; <b>Actions</b> e <b>Commit statuses</b> como <i>Read-only</i> (para o Task Manager ler o CI).</li>
+    <li>Clique em <b>Generate token</b> e copie o token (começa com <code>github_pat_</code>).</li>
+  </ol>
+  <p class="muted small">O token é testado ao salvar. Use em "Nome e e-mail dos commits" o mesmo e-mail da sua conta no GitLab/GitHub, para os commits aparecerem vinculados a você.</p>
+</details>
+{% endmacro %}

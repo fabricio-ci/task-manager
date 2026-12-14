@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% from "_ajuda_tokens.html" import ajuda_claude, ajuda_git %}
+{% block title %}Perfil · Task Manager{% endblock %}
+{% block content %}
+<h1>Perfil</h1>
+{% for kind, text in msgs %}<p class="msg {{ kind }}">{{ text }}</p>{% endfor %}
+{% if falta and server_mode() %}
+<p class="msg erro">Para disparar tasks neste servidor falta: {{ falta|join(' e ') }}. As tasks rodam no servidor em seu nome, com as credenciais abaixo.</p>
+{% endif %}
+
+<section class="panel">
+  <h2>OpenProject</h2>
+  <p>Conectado como <b>{{ u.nome or u.login }}</b> (<code>{{ u.login }}</code>{% if u.email %}, {{ u.email }}{% endif %}){% if u.admin %} · <span class="badge ok">admin</span>{% endif %}.</p>
+  {% if u.reconectar %}<p class="msg erro">O acesso ao OpenProject expirou: {{ u.reconectar }}</p>{% endif %}
+  <p class="muted small">Vem do login: não há token do OpenProject para cadastrar. Os cards que você mover ou assumir pelo Task Manager ficam no seu nome.</p>
+  <a class="btn" href="/login/openproject?next=/perfil">Reconectar com o OpenProject</a>
+</section>
+
+<form method="post" action="/perfil" class="panel" autocomplete="off">
+  <h2>Claude</h2>
+  <p class="token-state">{% if claude %}configurado ({{ 'assinatura' if u.claude_token_tipo == 'oauth' else 'API key' }}, {{ claude }}){% else %}não configurado{% endif %}</p>
+  <div class="fields">
+    <label class="wide">Novo token do Claude <input name="claude_token" type="password" placeholder="sk-ant-oat… ou sk-ant-api… (vazio = manter o atual)"></label>
+    {% if claude %}<label class="check"><input type="checkbox" name="remover_claude" value="1"> Remover a credencial do Claude</label>{% endif %}
+  </div>
+  {{ ajuda_claude(not claude) }}
+
+  <h2>GitLab / GitHub</h2>
+  <p class="token-state">{% if git %}configurado ({{ u.git_host or 'gitlab' }}, {{ git }}){% else %}não configurado{% endif %}</p>
+  <div class="fields">
+    <label>Host
+      <select name="git_host">
+        <option value="gitlab" {{ 'selected' if (u.git_host or 'gitlab') == 'gitlab' }}>GitLab</option>
+        <option value="github" {{ 'selected' if u.git_host == 'github' }}>GitHub</option>
+      </select>
+    </label>
+    <label class="wide">Novo token <input name="git_token" type="password" placeholder="glpat-… ou github_pat_… (vazio = manter o atual)"></label>
+    {% if git %}<label class="check"><input type="checkbox" name="remover_git" value="1"> Remover o token do Git</label>{% endif %}
+    <label>Nome dos commits <input name="git_nome" value="{{ u.git_nome or u.nome }}"></label>
+    <label>E-mail dos commits <input name="git_email" type="email" value="{{ u.git_email or u.email }}"></label>
+  </div>
+  {{ ajuda_git(not git, gitlab_url) }}
+
+  <p class="muted small">Os tokens ficam cifrados no banco do Task Manager e nunca voltam para a tela; aqui aparecem só os últimos 4 caracteres.</p>
+  <button class="primary">Salvar</button>
+</form>
+{% endblock %}

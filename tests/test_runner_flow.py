@@ -81,7 +81,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "HOOK_DIR", tmp_path / "hooks")
     moves = []
     monkeypatch.setattr(runner.op, "move",
-                        lambda op_id, status: moves.append(status) or ("Novo", "Fulano"))
+                        lambda op_id, status, assignee=None: moves.append(status)
+                        or ("Novo", "Fulano", 77))
     db.init()
     with db.tx() as conn:
         conn.execute("INSERT INTO task (op_id, project, subject, state, areas_status) "

@@ -83,3 +83,23 @@ def summary(runs, chats, now=None, weeks=8, top=10):
         "semanas": by_week,
         "tasks": sorted(tasks.values(), key=lambda t: -t["custo"])[:top],
     }
+
+
+def by_user(runs, chats, names, now=None):
+    """Custo por usuario (runs e mensagens do console com `user_id`), maior primeiro.
+    `names` = {user_id: nome}; execucoes sem usuario (antes do login) ficam juntas."""
+    now = now or datetime.now()
+    month_ago = now - timedelta(days=30)
+    out = {}
+    for r in list(runs) + list(chats):
+        uid = r.get("user_id")
+        slot = out.setdefault(uid, {"usuario": names.get(uid) or ("(sem usuário)" if uid is None
+                                                                  else f"#{uid}"),
+                                    "custo": 0.0, "custo_30d": 0.0, "execucoes": 0})
+        cost = float(r.get("cost_usd") or 0)
+        slot["custo"] += cost
+        slot["execucoes"] += 1
+        when = _when(r.get("started_at"))
+        if when and when >= month_ago:
+            slot["custo_30d"] += cost
+    return sorted(out.values(), key=lambda u: -u["custo"])

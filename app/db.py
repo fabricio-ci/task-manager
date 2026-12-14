@@ -109,6 +109,28 @@ CREATE TABLE IF NOT EXISTS chat_msg (
     cost_usd  REAL
 );
 CREATE INDEX IF NOT EXISTS ix_chat_msg ON chat_msg(chat_id, id);
+-- usuarios: o login e pelo OpenProject (OAuth2); aqui fica o vinculo e o cofre dos tokens.
+-- As colunas de token guardam texto cifrado (app/cofre.py), nunca o token em claro.
+CREATE TABLE IF NOT EXISTS usuario (
+    op_user_id        INTEGER PRIMARY KEY,   -- id do usuario no OpenProject
+    login             TEXT NOT NULL,
+    nome              TEXT DEFAULT '',
+    email             TEXT DEFAULT '',
+    admin             INTEGER NOT NULL DEFAULT 0,
+    ativo             INTEGER NOT NULL DEFAULT 1,
+    created_at        TEXT,
+    last_login_at     TEXT,
+    op_access_token   TEXT,
+    op_refresh_token  TEXT,
+    op_token_expira   REAL,                  -- epoch em que o access token expira
+    reconectar        TEXT,                  -- motivo de o refresh ter falhado (NULL = ok)
+    claude_token      TEXT,
+    claude_token_tipo TEXT,                  -- oauth (claude setup-token) | api_key
+    git_host          TEXT,                  -- gitlab | github
+    git_token         TEXT,
+    git_nome          TEXT DEFAULT '',
+    git_email         TEXT DEFAULT ''
+);
 """
 
 # Colunas criadas depois da primeira versao: (tabela, coluna, definicao).
@@ -124,6 +146,11 @@ MIGRATIONS = [
     ("task", "pipe_auto", "TEXT"),      # JSON: correcoes automaticas do pipeline ja feitas
     ("task", "parent_id", "INTEGER"),   # pai na hierarquia do OpenProject
     ("task", "parent_subject", "TEXT DEFAULT ''"),
+    ("task", "assignee_id", "INTEGER"),  # id do responsavel no OpenProject (visibilidade)
+    ("task", "owner_id", "INTEGER"),     # usuario que disparou a execucao (credenciais dela)
+    ("task", "queued_by", "INTEGER"),    # usuario que pos na fila (estimativa de areas)
+    ("run", "user_id", "INTEGER"),       # usuario em nome de quem a execucao rodou
+    ("chat", "user_id", "INTEGER"),      # dono da conversa do console
 ]
 
 # Grupo = tasks implementadas juntas no mesmo branch/MR. O lider representa o
@@ -192,6 +219,23 @@ def one(sql, params=()):
 
 def get_task(op_id):
     return one("SELECT * FROM task WHERE op_id = ?", (op_id,))
+
+
+def can_see(user, task):
+    """O usuario ve a task? Admin ve tudo; o dev ve as dele (responsavel no OP ou quem
+    disparou a execucao) e as que ainda estao sem responsavel."""
+    if user is None or user.get("admin"):
+        return True
+    return task.get("assignee_id") in (None, user["op_user_id"]) \
+        or task.get("owner_id") == user["op_user_id"]
+
+
+def visible_ids(user, tasks):
+    """op_ids visiveis de `tasks`; num grupo, o lider e os membros aparecem juntos se
+    qualquer um deles for visivel."""
+    seen = {t["op_id"] for t in tasks if can_see(user, t)}
+    leads = {t["grupo_de"] or t["op_id"] for t in tasks if t["op_id"] in seen}
+    return seen | leads | {t["op_id"] for t in tasks if t["grupo_de"] in leads}
 
 
 def json_of(task, col):

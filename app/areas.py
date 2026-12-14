@@ -8,7 +8,7 @@ import json
 import re
 import subprocess
 
-from . import claude_cli, db, gitutil
+from . import claude_cli, db, gitutil, users
 
 WHOLE_REPO = "*"
 
@@ -99,7 +99,8 @@ def estimate(task, pcfg, timeout=900, usage=None):
            *claude_cli.model_args("areas")]
     proc = subprocess.run(cmd, cwd=pcfg["path"], input=prompt, capture_output=True,
                           text=True, encoding="utf-8", errors="replace",
-                          timeout=timeout, creationflags=gitutil.NO_WINDOW)
+                          timeout=timeout, creationflags=gitutil.NO_WINDOW,
+                          env=users.subprocess_env())
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or proc.stdout).strip()[-800:])
     event = json.loads(proc.stdout)
@@ -124,9 +125,10 @@ def estimate_and_store(op_id, pcfg):
 
     def record_cost(conn):          # entra na tela de Custos, como as outras execucoes
         if usage.get("cost_usd") is not None:
-            conn.execute("INSERT INTO run (task_id, kind, started_at, finished_at, cost_usd) "
-                         "VALUES (?, 'areas', ?, ?, ?)",
-                         (op_id, started, db.now(), usage["cost_usd"]))
+            conn.execute("INSERT INTO run (task_id, kind, started_at, finished_at, cost_usd, "
+                         "user_id) VALUES (?, 'areas', ?, ?, ?, ?)",
+                         (op_id, started, db.now(), usage["cost_usd"],
+                          (users.current() or {}).get("op_user_id")))
 
     try:
         found = estimate(task, pcfg, usage=usage)

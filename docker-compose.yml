@@ -1,0 +1,18 @@
+# Task Manager no servidor. Copie .env.example para .env, preencha e rode:
+#   docker compose up -d --build
+services:
+  task-manager:
+    build: .
+    image: task-manager:latest
+    restart: unless-stopped
+    # da tempo de o uvicorn fechar; agentes rodando sao interrompidos e, na proxima
+    # subida, a task vai para "Falhou" com "execucao interrompida"
+    stop_grace_period: 60s
+    ports:
+      - "${TM_PORTA:-8765}:8765"
+    env_file: .env
+    volumes:
+      - tm-data:/data
+
+volumes:
+  tm-data:

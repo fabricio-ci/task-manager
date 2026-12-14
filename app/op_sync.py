@@ -55,6 +55,7 @@ def _upsert_project(key, wps, summary, fora_backlog=frozenset()):
                 "priority": wp["_links"]["priority"]["title"],
                 "op_status": wp["_links"]["status"]["title"],
                 "assignee": (wp["_links"].get("assignee") or {}).get("title") or "",
+                "assignee_id": op.assignee_id(wp),
                 "parent_id": op._href_id(parent) if parent.get("href") else None,
                 "parent_subject": parent.get("title") or "",
             }
@@ -62,9 +63,9 @@ def _upsert_project(key, wps, summary, fora_backlog=frozenset()):
             if cur is None:
                 conn.execute(
                     "INSERT INTO task (op_id, project, subject, description, priority, "
-                    "op_status, assignee, parent_id, parent_subject, queue_pos, state, "
-                    "created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'backlog', ?, ?)",
+                    "op_status, assignee, assignee_id, parent_id, parent_subject, queue_pos, "
+                    "state, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'backlog', ?, ?)",
                     (wid, *fields.values(), next_pos, db.now(), db.now()))
                 next_pos += 1
                 db.log_event(conn, wid, "info", "importada do OpenProject")

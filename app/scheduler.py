@@ -13,7 +13,7 @@ proprio grupo nao bloqueia.
 import logging
 import threading
 
-from . import areas, config, db, merge_watch, op, op_sync, runner
+from . import areas, config, db, merge_watch, op, op_sync, runner, users
 
 log = logging.getLogger("task-manager")
 
@@ -151,19 +151,46 @@ def project_paused(project):
                   f"AND state IN {db.ACTIVE_STATES}", (project,)) is not None
 
 
+def auto_owner(task, cfg, busy):
+    """Em nome de quem o disparo automatico roda a task: o usuario, {} (ambiente da
+    maquina) ou None (nao dispara agora).
+
+    No servidor: so tasks com responsavel no OP que seja um usuario do Task Manager com o
+    perfil completo, dentro do limite de execucoes simultaneas dele. Task sem responsavel
+    fica para o disparo manual (quem disparar assume). No uso local vale o responsavel, se
+    ele ja entrou no Task Manager; senao, roda com o ambiente da maquina."""
+    user = users.get(task.get("assignee_id"))
+    if not config.server_mode():
+        return user or {}
+    if not user or not user["ativo"] or users.missing(user):
+        return None
+    if busy.get(user["op_user_id"], 0) >= max(1, int(cfg["max_paralelo_usuario"])):
+        return None
+    return user
+
+
 def dispatch_auto():
     cfg = config.load()
     while True:
-        running = db.one("SELECT COUNT(*) AS n FROM task WHERE state = 'executando' "
-                         "AND grupo_de IS NULL")["n"]
-        if running >= cfg["max_paralelo"]:
+        running = db.query("SELECT owner_id FROM task WHERE state = 'executando' "
+                           "AND grupo_de IS NULL")
+        if len(running) >= cfg["max_paralelo"]:
             evaluate()
             return
-        candidates = [t for t in evaluate()
-                      if effective_mode(t, cfg) == "auto" and not project_paused(t["project"])]
-        if not candidates:
+        busy = {}
+        for r in running:
+            busy[r["owner_id"]] = busy.get(r["owner_id"], 0) + 1
+        picked = None
+        for t in evaluate():
+            if effective_mode(t, cfg) != "auto" or project_paused(t["project"]):
+                continue
+            owner = auto_owner(t, cfg, busy)
+            if owner is not None:
+                picked = (t, owner or None)
+                break
+        if not picked:
             return
-        runner.start(candidates[0]["op_id"], "agente")
+        runner.start(picked[0]["op_id"], "agente", user=picked[1])
 
 
 def estimate_pending_areas():
@@ -174,7 +201,17 @@ def estimate_pending_areas():
         return
     pcfg = config.project(cfg, task["project"])
     if pcfg and pcfg["path"]:
-        areas.estimate_and_store(task["op_id"], pcfg)
+        # roda com o Claude de quem pos a task na fila (no servidor nao ha login da maquina)
+        user = users.get(task["queued_by"]) or users.get(task["owner_id"])
+        if config.server_mode() and {"login", "credencial do Claude"} & set(users.missing(user)):
+            with db.tx() as conn:
+                db.update_task(conn, task["op_id"], areas_status="erro")
+                db.log_event(conn, task["op_id"], "erro", "estimativa de areas: quem pos a "
+                             "task na fila nao tem credencial do Claude no perfil; defina as "
+                             "areas manualmente ou peca a estimativa de novo")
+            return
+        with users.acting_as(user):
+            areas.estimate_and_store(task["op_id"], pcfg)
         evaluate()
 
 

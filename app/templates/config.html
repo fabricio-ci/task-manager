@@ -5,7 +5,7 @@
 
 <section class="panel">
   <h2>Projetos</h2>
-  <p class="muted small">Cada projeto do OpenProject aponta para um repositório local. O Task Manager só importa tasks dos projetos listados aqui.</p>
+  <p class="muted small">Cada projeto do OpenProject aponta para um repositório{% if server_mode() %}, clonado no volume de dados do servidor com o token do Git de quem adiciona o projeto (Perfil){% else %} local{% endif %}. O Task Manager só importa tasks dos projetos listados aqui.</p>
   {% if op_error %}<p class="badge alert">{{ op_error }}</p>{% endif %}
 
   {% for key, p in projetos.items() %}
@@ -13,7 +13,11 @@
     <input type="hidden" name="key" value="{{ key }}">
     <h3>{{ key }}</h3>
     <div class="fields">
+      {% if server_mode() %}
+      <label class="wide">URL de clone <input name="clone_url" value="{{ p.clone_url }}" placeholder="https://gitlab.empresa/grupo/repo.git" title="Clonado em {{ p.path }} com o token do Git do seu perfil"></label>
+      {% else %}
       <label>Repositório <input name="path" value="{{ p.path }}" required></label>
+      {% endif %}
       <label>Branch base <input name="base" value="{{ p.base }}"></label>
       <label>Host
         <select name="host">
@@ -61,23 +65,31 @@
           {% for p in unmapped %}<option value="{{ p.identifier }}">{{ p.identifier }} — {{ p.name }}</option>{% endfor %}
         </select>
       </label>
+      {% if server_mode() %}
+      <label>URL de clone (HTTPS) <input name="clone_url" placeholder="https://gitlab.empresa/grupo/repo.git" required></label>
+      <p class="muted small">O servidor clona com o token do Git do seu perfil: ele precisa ter acesso de leitura ao repositório.</p>
+      {% else %}
       <label>Pasta do repositório <input name="path" placeholder="C:/Projetos/meu-repo" required></label>
+      {% endif %}
       <input type="hidden" name="detectar" value="1">
       <button class="primary">Adicionar (detecta host e branch)</button>
     </form>
+    {% if not server_mode() %}
     <form method="post" action="/config/descobrir" class="panel sub">
       <h3>Descobrir repositórios</h3>
       <p class="muted small">Procura, dentro da pasta, repositórios git com o mesmo nome do identifier de um projeto do OpenProject.</p>
       <label>Pasta raiz <input name="raiz" placeholder="C:/Projetos" required></label>
       <button>Descobrir</button>
     </form>
+    {% endif %}
   </div>
 </section>
 
 <form method="post" action="/config" class="panel">
   <h2>Geral</h2>
   <div class="fields">
-    <label>Tasks em paralelo <input name="max_paralelo" type="number" min="1" value="{{ cfg.max_paralelo }}"></label>
+    <label>Tasks em paralelo <input name="max_paralelo" type="number" min="1" value="{{ cfg.max_paralelo }}" title="Total do servidor, somando todos os usuários"></label>
+    <label>Tasks em paralelo por usuário <input name="max_paralelo_usuario" type="number" min="1" value="{{ cfg.max_paralelo_usuario }}" title="Vale para o disparo automático: execuções simultâneas de um mesmo usuário"></label>
     <label>Disparo padrão
       <select name="modo_padrao">
         <option value="manual" {{ 'selected' if cfg.modo_padrao == 'manual' }}>manual</option>
@@ -94,7 +106,7 @@
     <label class="check" title="Antes de cada edição, o agente é barrado se o arquivo está na área de outra task em andamento ou no repositório principal (fora do worktree). Só vale para as ferramentas de edição; escrita por shell continua sendo conferida pelo diff"><input type="checkbox" name="trava_areas" value="1" {{ 'checked' if cfg.trava_areas }}> Barrar edição na área de outra task</label>
     <label>Sync OpenProject (min) <input name="poll_op_min" type="number" min="1" value="{{ cfg.poll_op_min }}"></label>
     <label>Checar merge (min) <input name="poll_merge_min" type="number" min="1" value="{{ cfg.poll_merge_min }}"></label>
-    <label>Pasta dos worktrees <input name="worktree_root" value="{{ cfg.worktree_root }}" title="{repo_parent} = pasta pai do repo"></label>
+    <label>Pasta dos worktrees <input name="worktree_root" value="{{ cfg.worktree_root }}" title="{repo_parent} = pasta pai do repo; {data} = pasta de dados do Task Manager"></label>
     <label>Padrão de branch <input name="branch_pattern" value="{{ cfg.branch_pattern }}" title="{id} e {slug}"></label>
     <label>Status "em andamento" <input name="em_andamento" value="{{ cfg.status.em_andamento }}"></label>
     <label>Status "desenvolvido" <input name="desenvolvido" value="{{ cfg.status.desenvolvido }}"></label>

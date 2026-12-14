@@ -21,7 +21,7 @@ from pathlib import Path
 
 from jinja2 import Template
 
-from . import areas, claude_cli, config, db, gitutil, hosts, op, review
+from . import areas, claude_cli, config, db, gitutil, hosts, op, review, users
 
 DATA_DIR = db.DB_PATH.parent
 LOG_DIR = DATA_DIR / "logs"
@@ -59,7 +59,7 @@ def worktree_target(task, pcfg, cfg):
     slug = gitutil.slugify(task["subject"])
     branch = cfg["branch_pattern"].format(id=task["op_id"], slug=slug)
     repo = Path(pcfg["path"])
-    root = cfg["worktree_root"].format(repo_parent=repo.parent, repo=repo)
+    root = cfg["worktree_root"].format(repo_parent=repo.parent, repo=repo, data=DATA_DIR)
     return branch, Path(root) / f"wt-{task['op_id']}-{slug}"
 
 
@@ -119,8 +119,29 @@ def render_prompt(task, pcfg, branch, task_areas, tasks=None):
         check_cmd=str(pcfg["check_cmd"]).strip(), links=task_links(task))
 
 
-def start(op_id, kind="agente"):
-    """Marca a task como executando (sincrono) e dispara o trabalho em background."""
+def _uid():
+    """Usuario em nome de quem a execucao corrente roda (None = ambiente da maquina)."""
+    return (users.current() or {}).get("op_user_id")
+
+
+def _check_profile(user, who="voce"):
+    """No servidor a execucao usa as credenciais do dono: sem elas nem comeca."""
+    if not config.server_mode():
+        return
+    falta = users.missing(user)
+    if falta == ["login"]:
+        raise RunError("execucao sem usuario: no servidor toda execucao precisa de um dono")
+    if falta:
+        raise RunError(f"perfil incompleto ({who}): falta {' e '.join(falta)}. "
+                       "Preencha em Perfil")
+
+
+def start(op_id, kind="agente", user=None):
+    """Marca a task como executando (sincrono) e dispara o trabalho em background.
+
+    `user` = quem disparou: vira o dono da task, e a execucao roda com as credenciais dele
+    (no OpenProject, no git e no Claude). Se a task esta sem responsavel no OP, o card e
+    atribuido a ele ao entrar em andamento."""
     cfg = config.load()
     task = db.get_task(op_id)
     if not task:
@@ -129,20 +150,26 @@ def start(op_id, kind="agente"):
         raise RunError(f"#{op_id} esta no grupo de #{task['grupo_de']}: execute pelo lider")
     if task["state"] not in ("fila", "falhou"):
         raise RunError(f"task #{op_id} esta em '{task['state']}'")
+    if kind == "terminal" and config.server_mode():
+        raise RunError("no servidor nao ha terminal: dispare o agente")
     pcfg = config.project(cfg, task["project"])
     if not pcfg or not pcfg["path"]:
         raise RunError(f"projeto '{task['project']}' sem repo configurado")
     if is_live(op_id):
         raise RunError(f"task #{op_id} ja tem agente rodando")
+    _check_profile(user)
+    owner = user["op_user_id"] if user else task["owner_id"]
     with db.tx() as conn:
         db.set_state(conn, op_id, "executando",
                      "agente disparado" if kind == "agente" else "preparada para o terminal",
-                     alert=None, last_error=None, block_reason=None)
+                     alert=None, last_error=None, block_reason=None, owner_id=owner)
+        if user:
+            db.log_event(conn, op_id, "info", f"disparada por {user['nome'] or user['login']}")
     threading.Thread(target=_run, args=(op_id, kind), name=f"tm-run-{op_id}",
                      daemon=True).start()
 
 
-def followup(op_id, text):
+def followup(op_id, text, user=None):
     """Manda um pedido ao agente de uma task ja implementada (MR aberto ou falhou).
 
     Retoma a sessao do Claude que implementou a task, no mesmo worktree/branch; se o
@@ -163,6 +190,8 @@ def followup(op_id, text):
     pcfg = config.project(cfg, task["project"])
     if not pcfg or not pcfg["path"]:
         raise RunError(f"projeto '{task['project']}' sem repo configurado")
+    task = _adopt(task, user)
+    _check_owner(task)
     with _lock:
         if op_id in _followups:
             raise RunError(f"task #{op_id} ja tem agente rodando")
@@ -173,7 +202,7 @@ def followup(op_id, text):
                      daemon=True).start()
 
 
-def answer(op_id, text):
+def answer(op_id, text, user=None):
     """Responde as perguntas que o agente deixou para o dev ('aguardando') e retoma a
     execucao na mesma sessao, do ponto em que parou."""
     text = (text or "").strip()
@@ -188,11 +217,29 @@ def answer(op_id, text):
         raise RunError("escreva a resposta para o agente")
     if is_live(op_id):
         raise RunError(f"task #{op_id} ja tem agente rodando")
+    task = _adopt(task, user)
+    _check_owner(task)
     with db.tx() as conn:
         db.set_state(conn, op_id, "executando", "decisao do dev: " + _one_line(text),
                      perguntas=None)
     threading.Thread(target=_run, args=(op_id, "resposta", text), name=f"tm-run-{op_id}",
                      daemon=True).start()
+
+
+def _adopt(task, user):
+    """Task que ainda nao tem dono (rodou antes do multiusuario) passa a ser de quem pede."""
+    if task["owner_id"] or not user:
+        return task
+    with db.tx() as conn:
+        db.update_task(conn, task["op_id"], owner_id=user["op_user_id"])
+    return {**task, "owner_id": user["op_user_id"]}
+
+
+def _check_owner(task):
+    """Pedido ou resposta retomam a sessao do dono da task, com as credenciais dele."""
+    owner = users.get(task["owner_id"])
+    _check_profile(owner, who=f"de {owner['nome'] or owner['login']}, dono da task"
+                   if owner else "voce")
 
 
 def _one_line(text, size=160):
@@ -219,9 +266,10 @@ def move_op(op_id, status):
         ids = db.group_ids(conn, op_id)
     for tid in ids:
         try:
-            prev, assignee = op.move(tid, status)
+            prev, assignee, assignee_id = op.move(tid, status)
             with db.tx() as conn:
-                db.update_task(conn, tid, op_status=status, assignee=assignee)
+                db.update_task(conn, tid, op_status=status, assignee=assignee,
+                               assignee_id=assignee_id)
                 if prev != status:
                     db.log_event(conn, tid, "info", f"OpenProject: '{prev}' -> '{status}'")
         except op.OpError as exc:
@@ -244,13 +292,16 @@ def group_areas(conn, lead_id):
 def _run(op_id, kind, text=None):
     with _lock:
         _active.add(op_id)
+    # a thread inteira roda em nome do dono da task: OP, git e Claude com as credenciais dele
+    owner = users.get((db.get_task(op_id) or {}).get("owner_id"))
     try:
-        if kind == "correcao":
-            _followup_steps(op_id, text)
-        elif kind == "resposta":
-            _answer_steps(op_id, text)
-        else:
-            _run_steps(op_id, kind)
+        with users.acting_as(owner):
+            if kind == "correcao":
+                _followup_steps(op_id, text)
+            elif kind == "resposta":
+                _answer_steps(op_id, text)
+            else:
+                _run_steps(op_id, kind)
     except Exception as exc:  # noqa: BLE001 - task nao pode ficar presa em 'executando'
         _kill(op_id)          # sem leitor, o agente ficaria orfao no worktree
         _fail(op_id, f"erro inesperado: {exc!r}")
@@ -397,7 +448,10 @@ def terminal_command(wt, prompt_file, session_id=None):
 
 
 def claude_projects_dir():
-    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+    """Transcripts do Claude Code: no modo servidor, no CLAUDE_CONFIG_DIR do usuario corrente."""
+    base = users.claude_config_dir() or os.environ.get("CLAUDE_CONFIG_DIR") \
+        or Path.home() / ".claude"
+    return Path(base) / "projects"
 
 
 def session_file(worktree_path, session_id):
@@ -448,8 +502,9 @@ def _exec_agent(op_id, pcfg, wt, prompt, kind, resume):
     session_id = resume or str(uuid.uuid4())
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     with db.tx() as conn:
-        cur = conn.execute("INSERT INTO run (task_id, kind, started_at, session_id) "
-                           "VALUES (?, ?, ?, ?)", (op_id, kind, db.now(), session_id))
+        cur = conn.execute("INSERT INTO run (task_id, kind, started_at, session_id, user_id) "
+                           "VALUES (?, ?, ?, ?, ?)", (op_id, kind, db.now(), session_id,
+                                                      _uid()))
         run_id = cur.lastrowid
         log_path = LOG_DIR / f"{op_id}-{run_id}.jsonl"
         conn.execute("UPDATE run SET log_path = ? WHERE id = ?", (str(log_path), run_id))
@@ -470,7 +525,8 @@ def _exec_agent(op_id, pcfg, wt, prompt, kind, resume):
     try:
         proc = subprocess.Popen(cmd, cwd=wt, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                                errors="replace", creationflags=gitutil.NO_WINDOW)
+                                errors="replace", creationflags=gitutil.NO_WINDOW,
+                                env=users.subprocess_env())
     except OSError as exc:
         with db.tx() as conn:
             conn.execute("UPDATE run SET finished_at = ? WHERE id = ?", (db.now(), run_id))
@@ -645,7 +701,8 @@ def _run_tool(op_id, cmd, cwd, text, timeout):
     try:
         proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                                errors="replace", creationflags=gitutil.NO_WINDOW)
+                                errors="replace", creationflags=gitutil.NO_WINDOW,
+                                env=users.subprocess_env())
     except OSError as exc:
         return None, str(exc)
     with _lock:
@@ -678,8 +735,9 @@ def run_review(op_id, pcfg, wt, round_no=0):
     verdict, cost = review.parse(stdout) if code == 0 else (None, None)
     with db.tx() as conn:
         if cost is not None:        # entra na tela de Custos, como as outras execucoes
-            conn.execute("INSERT INTO run (task_id, kind, started_at, finished_at, cost_usd) "
-                         "VALUES (?, 'revisao', ?, ?, ?)", (op_id, started, db.now(), cost))
+            conn.execute("INSERT INTO run (task_id, kind, started_at, finished_at, cost_usd, "
+                         "user_id) VALUES (?, 'revisao', ?, ?, ?, ?)",
+                         (op_id, started, db.now(), cost, _uid()))
         if not verdict:
             why = "passou do limite de tempo" if code is None else \
                 _one_line(stdout or f"exit {code}", 200) if code else "resposta fora do formato"
@@ -712,7 +770,8 @@ def run_check(op_id, pcfg, wt):
     with open(log_path, "wb") as fh:
         try:
             proc = subprocess.Popen(cmd, cwd=wt, shell=True, stdin=subprocess.DEVNULL, stdout=fh,
-                                    stderr=subprocess.STDOUT, creationflags=gitutil.NO_WINDOW)
+                                    stderr=subprocess.STDOUT, creationflags=gitutil.NO_WINDOW,
+                                    env=users.subprocess_env())
         except OSError as exc:
             reason = f"nao consegui rodar a verificacao: {exc}"
         else:

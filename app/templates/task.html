@@ -4,7 +4,7 @@
 <article class="detail">
   <header class="detail-head">
     <div>
-      <p class="muted">{{ t.project }} · {{ t.priority }} · OpenProject: {{ t.op_status }} · Responsável: {{ t.assignee or 'ninguém' }}</p>
+      <p class="muted">{{ t.project }} · {{ t.priority }} · OpenProject: {{ t.op_status }} · Responsável: {{ t.assignee or 'ninguém' }}{% if dono %} · Execução de {{ dono.nome or dono.login }}{% endif %}</p>
       <h1>#{{ t.op_id }} {{ t.subject }}</h1>
       <p>
         <span class="badge state-{{ t.state }}">{{ t.state|replace('_', ' ') }}</span>
@@ -30,7 +30,7 @@
     {% endif %}
     {% if lead.state == 'fila' and not lead.block_reason %}
       <form method="post" action="/task/{{ lead.op_id }}/executar"><button class="primary" name="kind" value="agente">▶ Executar agente</button></form>
-      <form method="post" action="/task/{{ lead.op_id }}/executar"><button name="kind" value="terminal">Preparar para o terminal</button></form>
+      {% if not server_mode() %}<form method="post" action="/task/{{ lead.op_id }}/executar"><button name="kind" value="terminal">Preparar para o terminal</button></form>{% endif %}
     {% endif %}
     {% if lead.state in ('fila', 'falhou') %}
       <form method="post" action="/task/{{ lead.op_id }}/backlog"><button class="ghost">Voltar ao backlog</button></form>
@@ -276,7 +276,7 @@
         {% if last_run.cost_usd %} · US$ {{ '%.2f'|format(last_run.cost_usd) }}{% endif %}
         {% if custo.total and custo.n > 1 %} · <a href="/custos" title="Custo estimado pelo Claude Code, somando implementação, pedidos, correções e estimativa de áreas">total da task US$ {{ '%.2f'|format(custo.total) }} em {{ custo.n }} execuções</a>{% endif %}
         {% if t.worktree_path %} · worktree <code>{{ t.worktree_path }}</code>{% endif %}</p>
-      {% if not live and t.worktree_path %}
+      {% if not live and t.worktree_path and not server_mode() %}
       <p class="muted small">Retomar no terminal: <code>cd "{{ t.worktree_path }}"; claude --resume {{ last_run.session_id }}</code></p>
       {% endif %}
       <pre id="log" class="log" data-src="/task/{{ t.op_id }}/log/stream"></pre>

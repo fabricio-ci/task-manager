@@ -5,7 +5,7 @@
 <h1>Custos</h1>
 <p class="muted small">Soma do custo que o Claude Code informa ao fim de cada execução. É a estimativa dele a preço de API:
   num plano por assinatura não é o valor cobrado, mas serve para comparar tasks, projetos e semanas.
-  Execuções no seu terminal não entram (o Task Manager não vê o custo delas).</p>
+  Execuções no seu terminal não entram (o Task Manager não vê o custo delas).{% if not request.state.user.admin %} Aqui aparecem só as suas execuções.{% endif %}</p>
 
 <section class="panel">
   <div class="stats">
@@ -44,6 +44,19 @@
   </section>
 </div>
 
+{% if por_usuario %}
+<section class="panel">
+  <h2>Por usuário</h2>
+  <table class="data">
+    <thead><tr><th>Usuário</th><th class="num">Execuções</th><th class="num">30 dias</th><th class="num">Total</th></tr></thead>
+    <tbody>
+    {% for u in por_usuario %}
+      <tr><td>{{ u.usuario }}</td><td class="num">{{ u.execucoes }}</td><td class="num">{{ usd(u.custo_30d) }}</td><td class="num">{{ usd(u.custo) }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
 <div class="grid2">
   <section class="panel">
     <h2>Por semana</h2>

@@ -15,14 +15,31 @@
 <body>
   <header class="top">
     <a class="brand" href="/"><span class="brand-mark"><span class="ic">view_kanban</span></span>Task Manager</a>
+    {% set me = request.state.user if request.state.user is defined else none %}
+    {% if me %}
     <span class="sep"></span>
     <nav>
       <a href="/" class="{{ 'on' if request.url.path == '/' }}">Quadro</a>
       <a href="/console" class="{{ 'on' if request.url.path.startswith('/console') }}">Console</a>
       <a href="/custos" class="{{ 'on' if request.url.path == '/custos' }}">Custos</a>
+      {% if me.admin %}
+      <a href="/usuarios" class="{{ 'on' if request.url.path == '/usuarios' }}">Usuários</a>
       <a href="/config" class="{{ 'on' if request.url.path == '/config' }}">Configuração</a>
+      {% endif %}
     </nav>
+    {% endif %}
+    {% if me %}
+    <span class="user-menu">
+      <a href="/perfil" class="{{ 'on' if request.url.path == '/perfil' }}" title="Seus tokens do Claude e do Git"><span class="ic xs">account_circle</span>{{ me.nome or me.login }}</a>
+      <form method="post" action="/logout"><button class="ghost" title="Sair">Sair</button></form>
+    </span>
+    {% endif %}
   </header>
+  {% if me and me.reconectar %}
+  <p class="banner alert">O OpenProject não renovou o seu acesso ({{ me.reconectar }}). As ações no OpenProject em seu nome estão paradas: <a href="/login/openproject?next={{ request.url.path }}">entre de novo com o OpenProject</a>.</p>
+  {% elif me and server_mode() and request.url.path != '/perfil' and (not me.claude_token or not me.git_token) %}
+  <p class="banner">Seu perfil está incompleto: sem a credencial do Claude e o token do Git você não consegue disparar tasks. <a href="/perfil">Completar o perfil</a></p>
+  {% endif %}
   <main>{% block content %}{% endblock %}</main>
   <script src="{{ static('app.js') if static is defined else '/static/app.js?v=busca' }}"></script>
 </body>

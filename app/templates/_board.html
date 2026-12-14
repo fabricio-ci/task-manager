@@ -100,7 +100,7 @@
           </span>
           {% if not t.block_reason %}
           <span class="r">
-            <form method="post" action="/task/{{ t.op_id }}/executar"><button name="kind" value="terminal" title="Cria o worktree e move o card; você roda o Claude no seu terminal">Terminal</button></form>
+            {% if not server_mode() %}<form method="post" action="/task/{{ t.op_id }}/executar"><button name="kind" value="terminal" title="Cria o worktree e move o card; você roda o Claude no seu terminal">Terminal</button></form>{% endif %}
             <form method="post" action="/task/{{ t.op_id }}/executar"><button class="primary" name="kind" value="agente"><span class="ic xs">play_arrow</span>Agente</button></form>
           </span>
           {% endif %}

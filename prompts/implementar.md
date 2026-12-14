@@ -28,7 +28,8 @@ Implemente a task #{{ id }} do OpenProject neste repositório.
   principal: {% for l in links %}`{{ l }}`{{ ', ' if not loop.last }}{% endfor %}. Use-as como estão. Não apague, não mova e não rode
   nada que as recrie (`npm ci`, `rm -rf`, recriar o venv): o que você fizer nelas acontece no
   repositório principal. Se a task exigir instalar ou mudar dependências, primeiro desfaça só o link
-  (`cmd /c rmdir <pasta>`, sem `/s`) e então instale normalmente no worktree.
+  (no Windows `cmd /c rmdir <pasta>`, sem `/s`; no Linux `rm <pasta>`, sem `-r`) e então instale
+  normalmente no worktree.
 {%- endif %}
 
 ## Como trabalhar

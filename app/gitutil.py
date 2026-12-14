@@ -17,9 +17,11 @@ class GitError(Exception):
 
 
 def run(cmd, cwd=None, timeout=120, check=True, input=None, strip=True):
+    """Roda com as credenciais do usuario corrente (modo servidor; ver app/users.py)."""
+    from . import users
     proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=timeout,
-                          input=input, creationflags=NO_WINDOW)
+                          input=input, creationflags=NO_WINDOW, env=users.subprocess_env())
     if check and proc.returncode != 0:
         raise GitError(f"{' '.join(cmd[:4])}...: {(proc.stderr or proc.stdout).strip()}")
     return proc.stdout.strip() if strip else proc.stdout
@@ -79,6 +81,12 @@ def detect(repo, hosts_cfg):
         "host": host,
         "remote_project": remote_path(url) if url else "",
     }
+
+
+def clone(url, dest, timeout=900):
+    """Clona `url` em `dest` (modo servidor: repo do projeto no volume de dados)."""
+    Path(dest).parent.mkdir(parents=True, exist_ok=True)
+    run(["git", "clone", "--quiet", url, str(dest)], timeout=timeout)
 
 
 def changed_files(worktree, base):
@@ -174,11 +182,13 @@ def merge_conflicts(repo, base, branch):
     """Arquivos que conflitam ao mergear origin/<branch> em origin/<base>, sem tocar em
     nenhum worktree (`git merge-tree`, git >= 2.38). [] = sem conflito; None = nao deu
     para saber (branch nao publicado, git antigo)."""
+    from . import users
     git(repo, "fetch", "origin", base, branch, "--quiet", check=False, timeout=180)
     proc = subprocess.run(
         ["git", "merge-tree", "--write-tree", "--name-only", "--no-messages",
          f"origin/{base}", f"origin/{branch}"], cwd=repo, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=120, creationflags=NO_WINDOW)
+        encoding="utf-8", errors="replace", timeout=120, creationflags=NO_WINDOW,
+        env=users.subprocess_env())
     if proc.returncode == 0:
         return []
     if proc.returncode != 1:

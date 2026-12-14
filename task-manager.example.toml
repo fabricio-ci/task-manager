@@ -1,4 +1,5 @@
 max_paralelo = 2
+max_paralelo_usuario = 2             # disparo automatico: execucoes simultaneas de um usuario
 modo_padrao = "manual"               # manual | auto
 poll_op_min = 10
 poll_merge_min = 5

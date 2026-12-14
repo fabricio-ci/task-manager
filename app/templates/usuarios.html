@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Usuários · Task Manager{% endblock %}
+{% block content %}
+<h1>Usuários</h1>
+<p class="muted small">Quem já entrou no Task Manager com a conta do OpenProject. Não há cadastro aqui: qualquer usuário
+  ativo do OpenProject entra. Admin = admin do OpenProject ou listado em <code>TM_ADMINS</code>.</p>
+<section class="panel">
+  <table class="data">
+    <thead><tr><th>Usuário</th><th>Papel</th><th>Perfil</th><th class="num">Executando</th><th>Último acesso</th></tr></thead>
+    <tbody>
+    {% for u in usuarios %}
+      <tr>
+        <td><b>{{ u.nome or u.login }}</b> <span class="muted small">{{ u.login }}{% if u.email %} · {{ u.email }}{% endif %}</span></td>
+        <td>{{ 'admin' if u.admin else 'dev' }}</td>
+        <td>{% if u.reconectar %}<span class="badge alert">precisa reconectar</span>
+            {% elif u.falta %}<span class="badge blocked">falta {{ u.falta|join(' e ') }}</span>
+            {% else %}<span class="badge ok">completo</span>{% endif %}</td>
+        <td class="num">{{ u.rodando }}</td>
+        <td>{{ (u.last_login_at or '')[:16]|replace('T', ' ') }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="5" class="muted">Ninguém entrou ainda.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

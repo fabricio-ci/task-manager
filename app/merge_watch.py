@@ -9,7 +9,7 @@ import hashlib
 import json
 import re
 
-from . import config, db, gitutil, hosts, runner
+from . import config, db, gitutil, hosts, runner, users
 
 
 def check(only=None):
@@ -25,14 +25,16 @@ def check(only=None):
         pcfg = config.project(cfg, t["project"])
         if not pcfg or not pcfg["path"]:
             continue
-        host = hosts.for_project(pcfg, cfg)
-        st = host.mr_status(t["branch"], t["mr_url"])
-        _note_api(t["project"], host.api_error)
-        if st["state"] == "aberto":
-            st["conflito"] = gitutil.merge_conflicts(pcfg["path"], pcfg["base"], t["branch"])
-        _apply(t, st, cfg)
-        if st["state"] == "aberto":
-            auto_fix_pipeline(t["op_id"], pcfg, host, cfg)
+        # consulta o host (git e API) e move o card com as credenciais do dono da task
+        with users.acting_as(users.get(t["owner_id"])):
+            host = hosts.for_project(pcfg, cfg)
+            st = host.mr_status(t["branch"], t["mr_url"])
+            _note_api(t["project"], host.api_error)
+            if st["state"] == "aberto":
+                st["conflito"] = gitutil.merge_conflicts(pcfg["path"], pcfg["base"], t["branch"])
+            _apply(t, st, cfg)
+            if st["state"] == "aberto":
+                auto_fix_pipeline(t["op_id"], pcfg, host, cfg)
 
 
 api_errors = {}     # projeto -> por que o pipeline dos MRs dele nao e monitorado

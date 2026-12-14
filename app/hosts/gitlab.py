@@ -22,8 +22,10 @@ class GitLabHost(PlainHost):
         return self.cfg["hosts"].get("gitlab") or {}
 
     def _token(self):
+        from .. import users        # o token do usuario em nome de quem a consulta roda
         hcfg = self._hcfg()
-        return os.environ.get(hcfg.get("token_env") or "GITLAB_TOKEN") or hcfg.get("token")
+        return users.git_token() or os.environ.get(hcfg.get("token_env") or "GITLAB_TOKEN") \
+            or hcfg.get("token")
 
     def mr_instruction(self, tasks, branch):
         base = self.p["base"]

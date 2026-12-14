@@ -3,3 +3,4 @@ __pycache__/
 data/
 task-manager.toml
 .pytest_cache/
+.env

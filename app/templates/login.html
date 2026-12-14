@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Entrar · Task Manager{% endblock %}
+{% block content %}
+<section class="panel login-box">
+  <h1>Entrar</h1>
+  {% if erro %}<p class="msg erro">{{ erro }}</p>{% endif %}
+  {% if configurado %}
+  <p class="muted">O Task Manager usa a sua conta do OpenProject: o que você fizer aqui (mover cards,
+    assumir tasks, criar dependências) sai no seu nome lá.</p>
+  <a class="btn primary" href="/login/openproject?next={{ next|urlencode }}">Entrar com o OpenProject</a>
+  {% else %}
+  <p class="msg erro">O login pelo OpenProject ainda não está configurado neste servidor.</p>
+  <div class="token-help" style="text-align:left">
+    <p>Quem administra o OpenProject precisa:</p>
+    <ol>
+      <li>Em <b>Administração › Autenticação › Aplicativos OAuth › + Aplicativo</b>, criar o app
+        <code>Task Manager</code>, confidencial, com escopo <code>api_v3</code> e a redirect URI
+        <code>{{ request.base_url }}auth/callback</code> (ou <code>&lt;TM_BASE_URL&gt;/auth/callback</code>).</li>
+      <li>Passar o <b>client ID</b> e o <b>client secret</b> ao Task Manager pelas variáveis
+        <code>OP_OAUTH_CLIENT_ID</code> e <code>OP_OAUTH_CLIENT_SECRET</code> e reiniciá-lo.</li>
+    </ol>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

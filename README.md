@@ -1,6 +1,8 @@
 # Task Manager
 
-Painel local para gerenciar a fila de tasks do OpenProject executadas por agentes (Claude Code).
+Painel para gerenciar a fila de tasks do OpenProject executadas por agentes (Claude Code). Roda
+no PC do dev (modo local) ou num servidor via Docker para o time todo (modo servidor, abaixo),
+com login pela conta do OpenProject.
 As tasks continuam no OpenProject. O Task Manager:
 
 1. importa as tasks abertas dos projetos configurados;
@@ -17,7 +19,8 @@ prompt do agente são configurados por projeto.
 
 - Python 3.11+, git e o [Claude Code](https://claude.com/claude-code) (`claude`) no PATH.
 - `~/.claude/scripts/openproject_task.py` + `~/.claude/openproject.json` (kit `openproject-devtools`):
-  o Task Manager reusa esse cliente e esse token.
+  o Task Manager reusa esse cliente e esse token (token de serviço do sync). Sem o script, usa a cópia
+  em `app/vendor/`; sem o JSON, `OPENPROJECT_URL` e `OPENPROJECT_API_KEY`.
 - Opcional: `gh` autenticado (projetos GitHub) e `GITLAB_TOKEN` com `read_api` (projetos GitLab).
   Sem token, o merge é detectado via git, mas **squash merge** só é visto via API.
 
@@ -31,6 +34,55 @@ prompt do agente são configurados por projeto.
 Na primeira vez, abra **Configuração** e adicione os projetos (ou use "Descobrir repositórios" numa
 pasta raiz: casa o identifier do projeto no OpenProject com o nome da pasta git). Host, projeto no
 host e branch base são detectados do `git remote`. Confira a **branch base** (ex.: `development`).
+
+O login pelo OpenProject vale também no modo local: registre o app OAuth (abaixo) com a redirect URI
+`http://localhost:8765/auth/callback` e defina `OP_OAUTH_CLIENT_ID`/`OP_OAUTH_CLIENT_SECRET` antes do
+`start.ps1`. No modo local as execuções usam o login do Claude Code e as credenciais do git da sua
+máquina; o perfil é opcional.
+
+## Servidor (Docker)
+
+No servidor as tasks rodam no container, não no PC de quem disparou: dá para fechar o navegador e
+desligar o computador que a execução segue até o MR.
+
+1. **App OAuth no OpenProject** (admin do OP, uma vez): *Administração › Autenticação › Aplicativos
+   OAuth › + Aplicativo*. Nome `Task Manager`, **confidencial**, escopo `api_v3`, redirect URI
+   `<TM_BASE_URL>/auth/callback`. Guarde o *client ID* e o *client secret*.
+2. **Token de serviço do OpenProject**: a API key de um usuário que enxerga os projetos (pode ser só
+   leitura). É com ela que o sync de fundo importa as tasks.
+3. `cp .env.example .env`, preencha (`TM_SECRET_KEY`, `TM_BASE_URL`, `OPENPROJECT_URL`,
+   `OPENPROJECT_API_KEY`, `OP_OAUTH_CLIENT_ID`, `OP_OAUTH_CLIENT_SECRET`) e suba:
+   `docker compose up -d --build`. Ponha um proxy com HTTPS na frente e `TM_COOKIE_SEGURO=1`.
+4. Entre com a conta do OpenProject. **Admin** do Task Manager = admin do OpenProject (ou login
+   listado em `TM_ADMINS`). O admin adiciona os projetos em **Configuração** pela **URL de clone**
+   (HTTPS): o servidor clona em `/data/repos/<projeto>` com o token do Git do perfil dele.
+5. Cada dev entra e preenche o **Perfil**: a credencial do Claude (`claude setup-token` da
+   assinatura, ou uma API key do Console) e um token do GitLab/GitHub. A tela explica como criar cada
+   um. Sem os dois, o dev não dispara tasks.
+
+Como funciona com vários usuários:
+
+- **Quadro**: cada um vê as tasks em que é o responsável no OpenProject e as que estão sem
+  responsável. O admin vê todas. A fila e as áreas continuam valendo para todos (conflito de área é
+  por repositório), e o reordenar de um dev mexe só nas tasks que ele vê.
+- **Execução em nome de quem disparou**: o agente usa o Claude, o git (commit, push e MR) e o
+  OpenProject de quem clicou em executar, que vira o **dono** da execução. Task sem responsável é
+  atribuída a ele no OpenProject quando entra em andamento. Cancelar, pedir ao agente, responder e
+  devolver para a fila ficam com o dono (ou um admin), e retomam com as credenciais do dono. As
+  sessões do Claude ficam separadas por usuário (`/data/users/<id>/claude`).
+- **Disparo automático**: só dispara tasks cujo responsável no OpenProject já entrou no Task
+  Manager com o perfil completo, até `max_paralelo_usuario` por pessoa (e `max_paralelo` no total).
+  Task sem responsável fica para o disparo manual.
+- **Console e custos**: cada um vê só as próprias conversas e o custo das próprias execuções; o admin
+  vê o custo de todos, com a quebra por usuário.
+- **Tokens**: ficam cifrados no SQLite com uma chave derivada de `TM_SECRET_KEY`. Trocar a chave
+  desloga todos e torna os tokens guardados ilegíveis. Se o OpenProject não renovar o acesso de
+  alguém (refresh revogado), aparece um aviso para entrar de novo.
+- **Sem terminal**: no servidor não há "Preparar para o terminal". **Redeploy interrompe execuções**:
+  as tasks que estavam rodando vão para "Falhou" com "execução interrompida". Dá para devolvê-las
+  para a fila.
+- O `check_cmd` roda em `/bin/sh` no container. Ele precisa das ferramentas do projeto (Node, Java,
+  etc.): estenda a imagem (`FROM task-manager`) com o que os projetos usam.
 
 ## Fluxo
 
@@ -158,11 +210,16 @@ agrupar task já mergeada) mostra o erro na própria ação. A conversa continua
 
 ## Configuração
 
-`task-manager.toml` (gerado do `task-manager.example.toml`, editável pela tela). Variáveis de ambiente:
-`TASK_MANAGER_CONFIG`, `TASK_MANAGER_DB`, `CLAUDE_BIN`, `OPENPROJECT_SCRIPTS`.
+`task-manager.toml` (gerado do `task-manager.example.toml`, editável pela tela, só por admin). Variáveis de ambiente:
+`TASK_MANAGER_CONFIG`, `TASK_MANAGER_DB`, `CLAUDE_BIN`, `OPENPROJECT_SCRIPTS` (sem ele e sem
+`~/.claude/scripts`, vale a cópia em `app/vendor/`), `TM_MODO` (`servidor`), `TM_SECRET_KEY`,
+`TM_BASE_URL`, `TM_COOKIE_SEGURO`, `TM_ADMINS`, `OP_OAUTH_CLIENT_ID`, `OP_OAUTH_CLIENT_SECRET`,
+`OPENPROJECT_URL`, `OPENPROJECT_API_KEY`.
 
-O painel não tem login e a configuração guarda comandos que rodam nesta máquina; por isso ele escuta só
-em `127.0.0.1` e recusa POST vindo de outro site (cabeçalho `Origin`/`Referer` diferente do endereço do painel).
+Toda tela exige login pela conta do OpenProject. A configuração guarda comandos que rodam no
+servidor (check_cmd, prompt, permissões do agente), então só admin a edita, e o painel recusa POST vindo
+de outro site (cabeçalho `Origin`/`Referer` diferente do endereço do painel; o cookie de sessão é `SameSite=Lax`).
+No modo local, o `start.ps1` continua escutando só em `127.0.0.1`.
 
 Template do prompt: Jinja com `id`, `subject`, `descricao` (da task, ou do líder num grupo), `tasks`
 (lista com `id`, `subject`, `descricao` de cada task do grupo), `areas`, `base`, `branch`, `projeto`,

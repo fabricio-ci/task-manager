@@ -1,11 +1,13 @@
 """Task Manager: painel local para enfileirar tasks do OpenProject e acompanhar os agentes."""
 import json
 import re
+import subprocess
 import time
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import (HTMLResponse, PlainTextResponse, RedirectResponse,
@@ -13,9 +15,10 @@ from fastapi.responses import (HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
+from starlette.middleware.sessions import SessionMiddleware
 
-from . import (actions, areas, config, console, costs, db, gitutil, merge_watch, op, op_sync, runner,
-               scheduler)
+from . import (actions, areas, auth, cofre, config, console, costs, db, gitutil, merge_watch, op,
+               op_sync, runner, scheduler, tokens, users)
 
 APP_DIR = Path(__file__).resolve().parent
 
@@ -43,6 +46,80 @@ async def same_origin_only(request: Request, call_next):
     return await call_next(request)
 
 
+# --- login e permissoes ------------------------------------------------------
+# Login pelo OpenProject (app/auth.py). Toda rota fora de PUBLIC_PATHS exige sessao; a
+# requisicao roda "agindo como" o usuario logado (app/users.py), entao o que ela faz no
+# OpenProject e no git sai no nome dele.
+
+PUBLIC_PATHS = ("/login", "/auth/callback", "/static/")
+ADMIN_PATHS = ("/config", "/usuarios", "/modo", "/sync")
+# acoes sobre uma execucao ja disparada: so o dono dela (ou admin)
+OWNER_ACTIONS = ("cancelar", "agente", "responder", "retentar", "worktree/remover", "mr-aberto")
+TASK_PATH = re.compile(r"^/task/(\d+)(?:/(.*))?$")
+CHAT_PATH = re.compile(r"^/console/(\d+)(?:/.*)?$")
+
+
+def chat_mine(user, chat):
+    """Conversa do console e de quem a criou; as de antes do login ficam com os admins."""
+    return chat["user_id"] == user["op_user_id"] or (chat["user_id"] is None and user["admin"])
+
+
+def task_denied(user, op_id, action=""):
+    """Motivo de o usuario nao poder ver/agir na task, ou None."""
+    task = db.get_task(op_id)
+    if not task:
+        return None
+    lead_id = task["grupo_de"] or op_id
+    group = db.query("SELECT * FROM task WHERE op_id = ? OR grupo_de = ?", (lead_id, lead_id))
+    if lead_id not in db.visible_ids(user, group):
+        return "task de outro usuario"
+    lead = next((t for t in group if t["op_id"] == lead_id), task)
+    if action.startswith(OWNER_ACTIONS) and not user["admin"] \
+            and lead["owner_id"] not in (None, user["op_user_id"]):
+        owner = users.get(lead["owner_id"])
+        return ("so quem disparou a execucao pode fazer isso"
+                + (f" ({owner['nome'] or owner['login']})" if owner else ""))
+    return None
+
+
+@app.middleware("http")
+async def require_login(request: Request, call_next):
+    path = request.url.path
+    if path.startswith(PUBLIC_PATHS):
+        return await call_next(request)
+    user = auth.session_user(request)
+    if not user:
+        if request.method == "GET" and not path.startswith("/partials") \
+                and not path.endswith("/stream"):
+            return RedirectResponse(f"/login?next={quote(path)}", status_code=303)
+        return PlainTextResponse("sessao expirada: entre de novo", status_code=401)
+    if path.startswith(ADMIN_PATHS) and not user["admin"]:
+        return PlainTextResponse("so administradores", status_code=403)
+    m = TASK_PATH.match(path)
+    if m:
+        denied = task_denied(user, int(m.group(1)), m.group(2) or "")
+        if denied:
+            return PlainTextResponse(denied, status_code=403)
+    m = CHAT_PATH.match(path)
+    if m:
+        chat = console.get(int(m.group(1)))
+        if chat and not chat_mine(user, chat):
+            return PlainTextResponse("conversa de outro usuario", status_code=403)
+    request.state.user = user
+    with users.acting_as(user):
+        return await call_next(request)
+
+
+# por ultimo = mais externo: a sessao precisa existir antes do require_login
+app.add_middleware(SessionMiddleware, secret_key=cofre.secret_key(), session_cookie="tm_sessao",
+                   same_site="lax", max_age=14 * 24 * 3600,
+                   https_only=os.environ.get("TM_COOKIE_SEGURO", "").lower() in ("1", "true"))
+
+
+def user_of(request):
+    return getattr(request.state, "user", None)
+
+
 app.mount("/static", StaticFiles(directory=APP_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=APP_DIR / "templates")
 
@@ -55,6 +132,7 @@ def static_url(name):
 
 
 templates.env.globals["static"] = static_url
+templates.env.globals["server_mode"] = config.server_mode
 
 COLUMNS = [
     ("backlog", "Backlog"),
@@ -98,11 +176,120 @@ templates.env.globals["op_link"] = op_link
 templates.env.globals["area_external"] = areas.is_external
 
 
+# --- login, perfil e usuarios ----------------------------------------------
+
+def login_page(request, erro=None, status=200):
+    return templates.TemplateResponse(request, "login.html", {
+        "erro": erro, "configurado": auth.configured(),
+        "next": request.query_params.get("next") or "/"}, status_code=status)
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login(request: Request):
+    if auth.session_user(request):
+        return RedirectResponse("/", status_code=303)
+    return login_page(request)
+
+
+@app.get("/login/openproject")
+def login_openproject(request: Request, next: str = "/"):
+    if not auth.configured():
+        return login_page(request, "login pelo OpenProject nao configurado", 503)
+    try:
+        return RedirectResponse(auth.login_url(request, next), status_code=303)
+    except op.OpError as exc:
+        return login_page(request, f"nao sei o endereco do OpenProject: {exc}", 503)
+
+
+@app.get("/auth/callback")
+def auth_callback(request: Request, code: str = "", state: str = "", error: str = "",
+                  error_description: str = ""):
+    if error:
+        return login_page(request, f"o OpenProject nao autorizou: {error_description or error}",
+                          400)
+    try:
+        dest = auth.finish_login(request, code, state)
+    except auth.AuthError as exc:
+        return login_page(request, str(exc), 400)
+    return RedirectResponse(dest, status_code=303)
+
+
+@app.post("/logout")
+def logout(request: Request):
+    request.session.clear()
+    return RedirectResponse("/login", status_code=303)
+
+
+def profile_context(user, msgs=None):
+    cfg = config.load()
+    try:
+        op_url = auth.op_url()
+    except op.OpError:
+        op_url = ""
+    return {"u": user, "msgs": msgs or [], "falta": users.missing(user),
+            "claude": users.masked(user, "claude_token"), "git": users.masked(user, "git_token"),
+            "op_url": op_url, "gitlab_url": (cfg["hosts"].get("gitlab") or {}).get("url") or ""}
+
+
+@app.get("/perfil", response_class=HTMLResponse)
+def profile(request: Request):
+    return templates.TemplateResponse(request, "perfil.html", profile_context(user_of(request)))
+
+
+@app.post("/perfil", response_class=HTMLResponse)
+def save_profile(request: Request, claude_token: str = Form(""), remover_claude: str = Form(""),
+                 git_host: str = Form("gitlab"), git_token: str = Form(""),
+                 remover_git: str = Form(""), git_nome: str = Form(""), git_email: str = Form("")):
+    """Campo de token vazio mantem o que ja esta salvo; cada token novo e validado antes."""
+    user = user_of(request)
+    uid = user["op_user_id"]
+    git_host = "github" if git_host == "github" else "gitlab"
+    fields = {"git_host": git_host, "git_nome": git_nome.strip(), "git_email": git_email.strip()}
+    msgs = []
+    if remover_claude:
+        fields.update(claude_token=None, claude_token_tipo=None)
+        msgs.append(("ok", "credencial do Claude removida"))
+    elif claude_token.strip():
+        ok, msg = tokens.validate_claude(claude_token.strip())
+        msgs.append(("ok" if ok else "erro", f"Claude: {msg}"))
+        if ok:
+            fields.update(claude_token=claude_token.strip(),
+                          claude_token_tipo=tokens.claude_kind(claude_token.strip()))
+    if remover_git:
+        fields["git_token"] = None
+        msgs.append(("ok", "token do Git removido"))
+    elif git_token.strip():
+        ok, msg = tokens.validate_git(git_host, git_token.strip(),
+                                      (config.load()["hosts"].get("gitlab") or {}).get("url"))
+        msgs.append(("ok" if ok else "erro", f"Git: {msg}"))
+        if ok:
+            fields["git_token"] = git_token.strip()
+    users.save_profile(uid, **fields)
+    msgs = msgs or [("ok", "perfil salvo")]
+    return templates.TemplateResponse(request, "perfil.html",
+                                      profile_context(users.get(uid), msgs))
+
+
+@app.get("/usuarios", response_class=HTMLResponse)
+def users_page(request: Request):
+    rows = users.list_all()
+    for u in rows:
+        u["falta"] = users.missing(u)
+        u["rodando"] = db.one("SELECT COUNT(*) AS n FROM task WHERE owner_id = ? "
+                              "AND state = 'executando' AND grupo_de IS NULL",
+                              (u["op_user_id"],))["n"]
+    return templates.TemplateResponse(request, "usuarios.html", {"usuarios": rows})
+
+
 # --- quadro ----------------------------------------------------------------
 
-def board_context():
+def board_context(user=None):
+    """Quadro do usuario: as tasks dele e as sem responsavel (admin ve todas)."""
     cfg = config.load()
     tasks = db.query("SELECT * FROM task WHERE state != 'fechada' ORDER BY queue_pos")
+    running_all = sum(1 for t in tasks if t["state"] == "executando" and not t["grupo_de"])
+    seen = db.visible_ids(user, tasks)
+    tasks = [t for t in tasks if t["op_id"] in seen]
     area_rows = db.query("SELECT task_id, path, origem FROM area ORDER BY path")
     by_task = {}
     for a in area_rows:
@@ -144,8 +331,9 @@ def board_context():
         t["revisao"] = db.json_of(t, "revisao")
         t["pipe"] = db.pipeline_of(t)
         t["pipe_error"] = merge_watch.api_errors.get(t["project"])
-    running = sum(1 for t in tasks if t["state"] == "executando" and not t["grupo_de"])
-    events = db.query("SELECT * FROM event ORDER BY id DESC LIMIT 12")
+    running = running_all       # a vaga do max_paralelo e de todos os usuarios
+    events = [e for e in db.query("SELECT * FROM event ORDER BY id DESC LIMIT 200")
+              if e["task_id"] is None or e["task_id"] in seen][:12]
     # Opcoes do filtro por projeto: os configurados e os que ainda tem task no quadro.
     projetos = sorted(set(cfg["projetos"]) | {t["project"] for t in tasks})
     return {"columns": COLUMNS, "cols": cols, "cfg": cfg, "running": running,
@@ -154,12 +342,12 @@ def board_context():
 
 @app.get("/", response_class=HTMLResponse)
 def board(request: Request):
-    return templates.TemplateResponse(request, "board.html", board_context())
+    return templates.TemplateResponse(request, "board.html", board_context(user_of(request)))
 
 
 @app.get("/partials/board", response_class=HTMLResponse)
 def board_partial(request: Request):
-    return templates.TemplateResponse(request, "_board.html", board_context())
+    return templates.TemplateResponse(request, "_board.html", board_context(user_of(request)))
 
 
 @app.post("/sync")
@@ -185,8 +373,15 @@ def set_global_mode(request: Request, modo: str = Form(...)):
 
 
 @app.post("/fila/ordem")
-def reorder(ids: str = Form(...)):
-    actions.reorder([int(i) for i in ids.split(",") if i])
+def reorder(request: Request, ids: str = Form(...)):
+    """Ordem que o usuario ve; as tasks que ele nao ve mantem a posicao relativa."""
+    mine = [int(i) for i in ids.split(",") if i]
+    queue = [t["op_id"] for t in db.query("SELECT op_id FROM task WHERE state = 'fila' "
+                                          "AND grupo_de IS NULL ORDER BY queue_pos")]
+    slots = iter(mine)
+    mine_set = set(mine)
+    actions.reorder([next(slots, q) if q in mine_set else q for q in queue]
+                    + [i for i in mine if i not in queue])
     return {"ok": True}
 
 
@@ -211,7 +406,8 @@ def to_backlog(request: Request, op_id: int):
 @app.post("/task/{op_id}/executar")
 def execute(request: Request, op_id: int, kind: str = Form("agente")):
     try:
-        runner.start(db.lead_of(op_id), "terminal" if kind == "terminal" else "agente")
+        runner.start(db.lead_of(op_id), "terminal" if kind == "terminal" else "agente",
+                     user=user_of(request))
     except runner.RunError as exc:
         with db.tx() as conn:
             flash(conn, op_id, str(exc), "erro")
@@ -235,7 +431,7 @@ def ask_agent(request: Request, op_id: int, texto: str = Form("")):
             ([runner.CONFLICT_FIX] if db.conflict_of(task) else [])
             + ([runner.PIPELINE_FIX] if pipe and pipe.get("status") == "falhou" else []))
     try:
-        runner.followup(op_id, texto)
+        runner.followup(op_id, texto, user=user_of(request))
     except runner.RunError as exc:
         with db.tx() as conn:
             flash(conn, op_id, str(exc), "erro")
@@ -259,7 +455,7 @@ async def answer_agent(request: Request, op_id: int):
     if extra:
         lines.append(("Observacoes do dev: " if lines else "") + extra)
     try:
-        runner.answer(op_id, "\n".join(lines))
+        runner.answer(op_id, "\n".join(lines), user=user_of(request))
     except runner.RunError as exc:
         with db.tx() as conn:
             flash(conn, op_id, str(exc), "erro")
@@ -327,7 +523,7 @@ def remove_worktree(request: Request, op_id: int):
 def group_selected(request: Request, ids: str = Form(...)):
     """Agrupa as tasks marcadas no quadro. Lider: a primeira da fila (senao, a primeira)."""
     chosen = [int(i) for i in ids.split(",") if i.strip().isdigit()]
-    if len(chosen) < 2:
+    if len(chosen) < 2 or any(task_denied(user_of(request), i) for i in chosen):
         return back(request)
     try:
         actions.group(chosen)
@@ -340,6 +536,8 @@ def group_selected(request: Request, ids: str = Form(...)):
 @app.post("/task/{op_id}/grupo")
 def join_group(request: Request, op_id: int, com: int = Form(...)):
     """Agrupa a task com a #`com`: implementadas juntas, no mesmo branch e MR."""
+    if task_denied(user_of(request), com):
+        return back(request)
     try:
         actions.join(op_id, com)
     except db.GroupError as exc:
@@ -448,6 +646,7 @@ def task_detail(request: Request, op_id: int):
         "events": db.query("SELECT * FROM event WHERE task_id = ? ORDER BY id DESC LIMIT 60",
                            (op_id,)),
         "live": runner.is_live(lead_id),
+        "dono": users.get(lead["owner_id"]),
         "pipe": db.pipeline_of(lead),
         "perguntas": db.json_of(lead, "perguntas") or {},
         "check": db.json_of(lead, "verificacao"),
@@ -584,9 +783,14 @@ templates.env.filters["chat"] = render_chat_text
 templates.env.globals["describe_acao"] = console.describe
 
 
-def console_context(chat_id=None):
+def _my_chats(user):
+    return [c for c in db.query("SELECT * FROM chat ORDER BY id DESC LIMIT 200")
+            if chat_mine(user, c)][:40]
+
+
+def console_context(user, chat_id=None):
     cfg = config.load()
-    chats = db.query("SELECT * FROM chat ORDER BY id DESC LIMIT 40")
+    chats = _my_chats(user)
     chat = console.get(chat_id) if chat_id else None
     return {"cfg": cfg, "chats": chats, "chat": chat,
             "msgs": console.messages(chat["id"]) if chat else [],
@@ -598,21 +802,21 @@ def console_context(chat_id=None):
 
 @app.get("/console", response_class=HTMLResponse)
 def console_home(request: Request):
-    last = db.one("SELECT id FROM chat ORDER BY id DESC LIMIT 1")
-    if last:
-        return RedirectResponse(f"/console/{last['id']}", status_code=303)
-    return templates.TemplateResponse(request, "console.html", console_context())
+    mine = _my_chats(user_of(request))
+    if mine:
+        return RedirectResponse(f"/console/{mine[0]['id']}", status_code=303)
+    return templates.TemplateResponse(request, "console.html", console_context(user_of(request)))
 
 
 @app.post("/console/nova")
-def console_new(projeto: str = Form("")):
-    chat_id = console.create(projeto.strip() or None)
+def console_new(request: Request, projeto: str = Form("")):
+    chat_id = console.create(projeto.strip() or None, user_of(request)["op_user_id"])
     return RedirectResponse(f"/console/{chat_id}", status_code=303)
 
 
 @app.get("/console/{chat_id}", response_class=HTMLResponse)
 def console_chat(request: Request, chat_id: int):
-    ctx = console_context(chat_id)
+    ctx = console_context(user_of(request), chat_id)
     if not ctx["chat"]:
         return RedirectResponse("/console", status_code=303)
     return templates.TemplateResponse(request, "console.html", ctx)
@@ -698,12 +902,21 @@ def console_stream(chat_id: int):
 
 @app.get("/custos", response_class=HTMLResponse)
 def costs_page(request: Request):
-    runs = db.query("SELECT r.task_id, r.kind, r.started_at, r.cost_usd, t.project, t.subject, "
-                    "t.state FROM run r JOIN task t ON t.op_id = r.task_id "
+    """O dev ve o custo das execucoes dele; o admin ve o de todos, com a quebra por usuario."""
+    user = user_of(request)
+    runs = db.query("SELECT r.task_id, r.kind, r.started_at, r.cost_usd, r.user_id, t.project, "
+                    "t.subject, t.state FROM run r JOIN task t ON t.op_id = r.task_id "
                     "WHERE r.cost_usd IS NOT NULL")
-    chats = db.query("SELECT m.at AS started_at, m.cost_usd, c.project FROM chat_msg m "
+    chats = db.query("SELECT m.at AS started_at, m.cost_usd, c.project, c.user_id FROM chat_msg m "
                      "JOIN chat c ON c.id = m.chat_id WHERE m.cost_usd IS NOT NULL")
-    return templates.TemplateResponse(request, "custos.html", costs.summary(runs, chats))
+    if not user["admin"]:
+        runs = [r for r in runs if r["user_id"] == user["op_user_id"]]
+        chats = [c for c in chats if c["user_id"] == user["op_user_id"]]
+    ctx = costs.summary(runs, chats)
+    if user["admin"]:
+        names = {u["op_user_id"]: u["nome"] or u["login"] for u in users.list_all()}
+        ctx["por_usuario"] = costs.by_user(runs, chats, names)
+    return templates.TemplateResponse(request, "custos.html", ctx)
 
 
 # --- configuracao ----------------------------------------------------------
@@ -725,6 +938,7 @@ def config_page(request: Request):
 
 @app.post("/config")
 def save_global(request: Request, max_paralelo: int = Form(...), modo_padrao: str = Form(...),
+                max_paralelo_usuario: int = Form(config.DEFAULTS["max_paralelo_usuario"]),
                 poll_op_min: int = Form(...), poll_merge_min: int = Form(...),
                 worktree_root: str = Form(...), branch_pattern: str = Form(...),
                 em_andamento: str = Form(...), desenvolvido: str = Form(...),
@@ -742,6 +956,7 @@ def save_global(request: Request, max_paralelo: int = Form(...), modo_padrao: st
                       "pedido": modelo_pedido.strip(), "console": modelo_console.strip(),
                       "revisor": modelo_revisor.strip()}
     cfg.update(max_paralelo=max(1, max_paralelo), modo_padrao=modo_padrao,
+               max_paralelo_usuario=max(1, max_paralelo_usuario),
                timeout_min=max(0, timeout_min), max_custo_usd=max(0, max_custo_usd),
                silencio_min=max(0, silencio_min), trava_areas=bool(trava_areas),
                poll_op_min=max(1, poll_op_min), poll_merge_min=max(1, poll_merge_min),
@@ -757,7 +972,8 @@ def save_global(request: Request, max_paralelo: int = Form(...), modo_padrao: st
 
 
 @app.post("/config/projeto")
-def save_project(request: Request, key: str = Form(...), path: str = Form(...),
+def save_project(request: Request, key: str = Form(...), path: str = Form(""),
+                 clone_url: str = Form(""),
                  base: str = Form(""), host: str = Form(""), remote_project: str = Form(""),
                  mr_via: str = Form(""), prompt: str = Form(""),
                  permission_mode: str = Form("acceptEdits"), allowed_tools: str = Form(""),
@@ -769,8 +985,32 @@ def save_project(request: Request, key: str = Form(...), path: str = Form(...),
                  check_tentativas: int = Form(config.PROJECT_DEFAULTS["check_tentativas"]),
                  detectar: str = Form("")):
     cfg = config.load()
+    key = key.strip()
     path = path.strip().replace("\\", "/")
-    entry = {"path": path}
+    clone_url = clone_url.strip()
+
+    def refuse(msg):
+        with db.tx() as conn:
+            flash(conn, None, msg, "erro")
+        return back(request, "/config")
+
+    if config.server_mode():
+        # no servidor o repo mora no volume de dados, clonado com o token de quem salva
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", key):
+            return refuse(f"chave de projeto invalida: {key!r}")
+        path = str(runner.DATA_DIR / "repos" / key).replace("\\", "/")
+        if not gitutil.is_repo(path):
+            if not clone_url:
+                return refuse(f"projeto '{key}': informe a URL de clone")
+            try:
+                gitutil.clone(clone_url, path)
+            except (gitutil.GitError, subprocess.TimeoutExpired) as exc:
+                return refuse(f"nao consegui clonar {clone_url}: {exc}. Confira o token do Git "
+                              "no seu perfil")
+            detectar = detectar or "1"
+    elif not path:
+        return refuse(f"projeto '{key}': informe a pasta do repositorio")
+    entry = {"path": path, "clone_url": clone_url}
     if detectar and gitutil.is_repo(path):
         entry.update(gitutil.detect(path, cfg["hosts"]))
     else:
@@ -785,7 +1025,7 @@ def save_project(request: Request, key: str = Form(...), path: str = Form(...),
                      worktree_links=[s.strip() for s in worktree_links.split(",") if s.strip()],
                      allowed_tools=[s.strip() for s in allowed_tools.split(",") if s.strip()]
                      or config.PROJECT_DEFAULTS["allowed_tools"])
-    cfg["projetos"][key.strip()] = {**cfg["projetos"].get(key.strip(), {}), **entry}
+    cfg["projetos"][key] = {**cfg["projetos"].get(key, {}), **entry}
     config.save(cfg)
     with db.tx() as conn:
         flash(conn, None, f"projeto '{key}' salvo")
@@ -803,6 +1043,8 @@ def remove_project(request: Request, key: str):
 @app.post("/config/descobrir")
 def discover(request: Request, raiz: str = Form(...)):
     """Casa projetos do OpenProject com pastas git de mesmo nome sob `raiz`."""
+    if config.server_mode():
+        return PlainTextResponse("no servidor os projetos sao clonados por URL", status_code=400)
     cfg = config.load()
     root = Path(raiz.strip())
     try:

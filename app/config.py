@@ -15,6 +15,7 @@ DEFAULT_PROMPT = ROOT / "prompts" / "implementar.md"
 
 DEFAULTS = {
     "max_paralelo": 2,
+    "max_paralelo_usuario": 2,        # execucoes simultaneas de um mesmo usuario
     "modo_padrao": "manual",          # auto | manual
     "poll_op_min": 10,
     "poll_merge_min": 5,
@@ -45,6 +46,7 @@ DEFAULTS = {
 
 PROJECT_DEFAULTS = {
     "path": "",
+    "clone_url": "",                  # modo servidor: o repo e clonado daqui em <dados>/repos/<chave>
     "base": "main",
     "host": "plain",                  # gitlab | github | plain
     "remote_project": "",
@@ -73,6 +75,12 @@ PROJECT_DEFAULTS = {
 }
 
 _lock = threading.Lock()
+
+
+def server_mode():
+    """TM_MODO=servidor: roda num servidor (Docker) para varios usuarios. Cada execucao usa as
+    credenciais de quem a disparou, os repos sao clonados num volume e nao ha modo terminal."""
+    return os.environ.get("TM_MODO", "").strip().lower() == "servidor"
 
 
 def _merge(base, over):
