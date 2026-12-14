@@ -27,6 +27,9 @@ DATA_DIR = db.DB_PATH.parent
 LOG_DIR = DATA_DIR / "logs"
 PROMPT_DIR = DATA_DIR / "prompts"
 HOOK_DIR = DATA_DIR / "hooks"
+# Depois do evento `result` o agente ja respondeu; se o processo nao fecha (ex.: comando que
+# ele deixou em segundo plano e travou), e encerrado apos esta folga e a resposta vale.
+RESULT_GRACE_S = 30
 
 _procs = {}          # op_id -> Popen do agente em execucao neste processo
 _followups = {}      # op_id -> estado de origem da task com pedido ao agente em andamento
@@ -497,6 +500,11 @@ def _exec_agent(op_id, pcfg, wt, prompt, kind, resume):
             _kill_proc(proc)
             return
 
+    def close_after_result():
+        if not done.wait(RESULT_GRACE_S) and proc.poll() is None:
+            stopped_by.append("pos_resultado")
+            _kill_proc(proc)
+
     if limit or quiet:
         threading.Thread(target=watch, name=f"tm-watch-{op_id}", daemon=True).start()
     result_event, texts = None, []
@@ -513,6 +521,9 @@ def _exec_agent(op_id, pcfg, wt, prompt, kind, resume):
                 if not isinstance(ev, dict):
                     continue
                 if ev.get("type") == "result":
+                    if result_event is None:
+                        threading.Thread(target=close_after_result, daemon=True,
+                                         name=f"tm-result-{op_id}").start()
                     result_event = ev
                 # 'message' nem sempre e objeto (ex.: system/permission_denied traz texto)
                 msg = ev.get("message")
@@ -534,6 +545,12 @@ def _exec_agent(op_id, pcfg, wt, prompt, kind, resume):
     elif "budget" in str(result_event.get("subtype") or ""):
         stopped = f"atingiu o limite de custo de US$ {budget:g}"
 
+    # encerrado so por nao fechar depois de responder: a execucao terminou de fato
+    after_result = "pos_resultado" in stopped_by and not stopped
+    if after_result:
+        with db.tx() as conn:
+            db.log_event(conn, op_id, "alerta", f"o agente respondeu mas o processo nao fechou "
+                         f"em {RESULT_GRACE_S} s (comando em segundo plano?): encerrado")
     transcript = "\n".join(texts)
     final_text = result_event.get("result") or transcript
     data = claude_cli.extract_json(final_text) or {}
@@ -545,7 +562,8 @@ def _exec_agent(op_id, pcfg, wt, prompt, kind, resume):
                       json.dumps(data, ensure_ascii=False) if data else None, session_id, run_id))
     return {"code": code, "result": result_event, "final_text": final_text, "data": data,
             "stopped": stopped, "session_id": session_id,
-            "clean": code == 0 and not result_event.get("is_error") and not stopped,
+            "clean": (code == 0 or after_result) and not result_event.get("is_error")
+            and not stopped,
             "mr_url": data.get("mr_url") or claude_cli.find_mr_url(final_text)
             or claude_cli.find_mr_url(transcript)}
 

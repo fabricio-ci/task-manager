@@ -526,6 +526,30 @@ def test_silent_agent_is_killed_as_stuck(env):
     _wait_idle()
 
 
+FAKE_LINGER = textwrap.dedent("""
+    import json, sys, time
+    sys.stdin.read()
+    final = {"status": "ok", "mr_url": "http://git/mr/7", "resumo": "feito"}
+    print(json.dumps({"type": "result", "subtype": "success", "result": json.dumps(final),
+                      "total_cost_usd": 0.02}), flush=True)
+    time.sleep(120)     # comando esquecido em segundo plano segura o processo
+""")
+
+
+def test_agent_that_answers_but_does_not_exit_is_closed(env, monkeypatch):
+    (env["tmp"] / "fake_claude.py").write_text(FAKE_LINGER)
+    monkeypatch.setattr(runner, "RESULT_GRACE_S", 1)
+    t0 = time.time()
+    runner.start(1, "agente")
+    task = wait_state(1, ("mr_aberto", "falhou"), timeout=30)
+    assert task["state"] == "mr_aberto" and task["mr_url"] == "http://git/mr/7"
+    assert time.time() - t0 < 30
+    _wait_idle()
+    assert db.one("SELECT cost_usd FROM run WHERE task_id = 1")["cost_usd"] == 0.02
+    assert any("processo nao fechou" in e["msg"] for e in
+               db.query("SELECT msg FROM event WHERE task_id = 1 AND kind = 'alerta'"))
+
+
 def test_model_per_kind_of_run(env):
     from app import claude_cli
     (env["tmp"] / "fake_claude.py").write_text(FAKE_FOLLOWUP)
