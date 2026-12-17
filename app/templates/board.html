@@ -22,6 +22,15 @@
     </select>
   </label>
   {% endif %}
+  <label class="proj-filter" title="Tasks de um dev: responsável no OpenProject ou quem disparou a execução (combina com o projeto e a busca)">
+    <span class="ic sm">person</span>
+    <select id="filtro-dev" aria-label="Filtrar por dev" data-me="{{ me_id or '' }}">
+      <option value="">Todos os devs</option>
+      <option value="eu">Minhas e sem responsável</option>
+      <option value="sem">Sem responsável</option>
+      {% for id, nome in devs %}<option value="{{ id }}">{{ nome }}{{ ' (eu)' if id == me_id }}</option>{% endfor %}
+    </select>
+  </label>
   <label class="search">
     <span class="ic sm">search</span>
     <input type="search" id="filtro" class="filtro" placeholder="Filtrar: 350, 213 · auth alta" aria-label="Filtrar tarefas"

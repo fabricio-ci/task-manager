@@ -259,3 +259,18 @@ def test_new_pages_render(env, login_as, monkeypatch):
     page = client.get("/usuarios").text
     assert "ana" in page and "falta credencial do Claude" in page
     assert "URL de clone" in client.get("/config").text
+
+def test_board_has_dev_filter(env, login_as):
+    from app.main import app
+    chefe = make_user(11, "chefe", admin=True)
+    make_user(10, "ana")
+    add_task(1, assignee_id=10)
+    add_task(2)
+    add_task(3, assignee_id=11, owner_id=10)
+    login_as(chefe)
+    page = TestClient(app).get("/").text
+    assert 'id="filtro-dev"' in page and 'data-me="11"' in page
+    assert '<option value="10">Ana</option>' in page
+    assert 'data-devs="10" data-sem=""' in page
+    assert 'data-devs="" data-sem="1"' in page
+    assert 'data-devs="10 11" data-sem=""' in page

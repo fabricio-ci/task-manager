@@ -48,6 +48,7 @@
   // numero e id exato, e uma alternativa so de numeros e lista de ids ("350 213 214").
   const filtro = document.getElementById("filtro");
   const filtroProj = document.getElementById("filtro-projeto");
+  const filtroDev = document.getElementById("filtro-dev");
   const norm = (s) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
   const isId = (w) => /^#?\d+$/.test(w);
 
@@ -64,16 +65,28 @@
     return words.every((w) => (isId(w) ? ids.includes(w.replace("#", "")) : text.includes(w)));
   }
 
+  // Filtro por dev: "" todos | "eu" minhas e sem responsavel | "sem" sem responsavel | id.
+  // data-devs do card = responsaveis no OP e quem disparou (lider e membros do grupo).
+  function devMatches(card, dev) {
+    if (!dev) return true;
+    const sem = card.dataset.sem === "1";
+    if (dev === "sem") return sem;
+    const devs = (card.dataset.devs || "").split(" ");
+    if (dev === "eu") return sem || devs.includes(filtroDev.dataset.me);
+    return devs.includes(dev);
+  }
+
   function applyFilter() {
-    if (!filtro && !filtroProj) return;
+    if (!filtro && !filtroProj && !filtroDev) return;
     const alts = filtro ? parseFilter(filtro.value) : [];
     const terms = alts.length ? alts : null;
     const proj = filtroProj ? filtroProj.value : "";
-    const active = terms || proj;
+    const dev = filtroDev ? filtroDev.value : "";
+    const active = terms || proj || dev;
     document.querySelectorAll(".col").forEach((col) => {
       let shown = 0;
       col.querySelectorAll(".card").forEach((card) => {
-        const ok = (!proj || card.dataset.projeto === proj)
+        const ok = (!proj || card.dataset.projeto === proj) && devMatches(card, dev)
           && (!terms || terms.some((words) => matches(card, words)));
         card.hidden = !ok;
         if (ok) shown += 1;
@@ -110,6 +123,18 @@
     } catch (e) { /* sem storage */ }
     filtroProj.addEventListener("change", () => {
       try { sessionStorage.setItem("tm-filtro-projeto", filtroProj.value); } catch (e) { /* sem storage */ }
+      applyFilter();
+    });
+  }
+
+  if (filtroDev) {
+    try {
+      const salvo = sessionStorage.getItem("tm-filtro-dev") || "";
+      // dev que sumiu do quadro nao fica preso no filtro
+      if ([...filtroDev.options].some((o) => o.value === salvo)) filtroDev.value = salvo;
+    } catch (e) { /* sem storage */ }
+    filtroDev.addEventListener("change", () => {
+      try { sessionStorage.setItem("tm-filtro-dev", filtroDev.value); } catch (e) { /* sem storage */ }
       applyFilter();
     });
   }

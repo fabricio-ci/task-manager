@@ -308,6 +308,9 @@ def board_context(user=None):
         for m in t["membros"]:
             t["areas"] += [a for a in m["areas"] if a["path"] not in
                            {x["path"] for x in t["areas"]}]
+        # filtro por dev: responsavel no OP ou quem disparou, do lider e dos membros
+        devs = {x for m in (t, *t["membros"]) for x in (m["assignee_id"], m["owner_id"]) if x}
+        t["devs"] = " ".join(str(d) for d in sorted(devs))
         cols[t["state"]].append(t)
     cols["mergeada"] = sorted(cols["mergeada"], key=lambda t: t["merged_at"] or "",
                               reverse=True)[:15]
@@ -337,7 +340,19 @@ def board_context(user=None):
     # Opcoes do filtro por projeto: os configurados e os que ainda tem task no quadro.
     projetos = sorted(set(cfg["projetos"]) | {t["project"] for t in tasks})
     return {"columns": COLUMNS, "cols": cols, "cfg": cfg, "running": running,
-            "events": events, "unmapped": not cfg["projetos"], "projetos": projetos}
+            "events": events, "unmapped": not cfg["projetos"], "projetos": projetos,
+            "devs": dev_options(tasks), "me_id": (user or {}).get("op_user_id")}
+
+
+def dev_options(tasks):
+    """[(id, nome)] dos devs com task no quadro: responsaveis no OP e quem disparou."""
+    names = {u["op_user_id"]: u["nome"] or u["login"] for u in users.list_all()}
+    for t in tasks:
+        if t["assignee_id"] and t["assignee"]:
+            names.setdefault(t["assignee_id"], t["assignee"])
+    ids = {x for t in tasks for x in (t["assignee_id"], t["owner_id"]) if x}
+    return sorted(((i, names.get(i) or f"usuário #{i}") for i in ids),
+                  key=lambda d: d[1].casefold())
 
 
 @app.get("/", response_class=HTMLResponse)
