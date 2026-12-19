@@ -165,6 +165,10 @@ Como funciona com vários usuários:
   preparadas para o terminal continuam como estavam.
 - **Terminal**: "Preparar para o terminal" move o card, cria o worktree e mostra o comando PowerShell.
   Quando o MR aparece, a task vai sozinha para "MR aberto".
+- **Merge que não dá para confirmar**: squash merge com o branch de origem apagado só é visto pela API do
+  host. Sem ela (token ausente ou sem acesso), o card em "MR aberto" mostra o motivo e a task ganha o
+  botão "Marcar como mergeada". Erro ao consultar o MR de uma task também aparece no card dela, sem
+  impedir a conferência das outras.
 
 ## Pipeline do MR e pedidos ao agente
 

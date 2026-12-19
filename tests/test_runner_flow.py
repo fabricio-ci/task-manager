@@ -133,6 +133,62 @@ def test_agent_flow_until_merge(env):
     assert db.get_task(1)["state"] == "mergeada"
 
 
+def test_unconfirmable_merge_says_why_and_can_be_marked_by_hand(env):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    runner.start(1, "agente")
+    task = wait_state(1, ("mr_aberto", "falhou"))
+    assert task["state"] == "mr_aberto"
+    # squash merge com "apagar branch de origem", sem API: o git so ve o branch sumir
+    sh(env["repo"], "git", "push", "-q", "origin", "--delete", task["branch"])
+    merge_watch.check()
+    merge_watch.check()                                 # avisa uma vez so
+    task = db.get_task(1)
+    assert task["state"] == "mr_aberto"
+    assert task["last_error"].startswith("MR: nao consegui confirmar o merge")
+    alerts = db.query("SELECT msg FROM event WHERE msg LIKE 'MR: %'")
+    assert len(alerts) == 1
+    client = TestClient(app)
+    assert "nao consegui confirmar o merge" in client.get("/partials/board").text
+    assert 'action="/task/1/mergeada"' in client.get("/task/1").text
+
+    client.post("/task/1/mergeada", follow_redirects=False)
+    task = db.get_task(1)
+    assert task["state"] == "mergeada" and task["merged_at"] and task["last_error"] is None
+    client.post("/task/1/mergeada", follow_redirects=False)    # so a partir de MR aberto
+    assert db.one("SELECT COUNT(*) AS n FROM event WHERE msg LIKE "
+                  "'%marcada como mergeada manualmente'")["n"] == 1
+
+
+def test_one_broken_task_does_not_stop_the_watcher(env, monkeypatch):
+    from app import hosts
+    _add_task(3, "Boa", "b/", state="mr_aberto")
+    with db.tx() as conn:                               # a quebrada (#1) vem antes da boa (#3)
+        conn.execute("UPDATE task SET state = 'mr_aberto', branch = 'feat/quebrada' "
+                     "WHERE op_id = 1")
+        conn.execute("UPDATE task SET branch = 'feat/ok' WHERE op_id = 3")
+
+    def status(self, branch, known_url=None):
+        if branch == "feat/quebrada":
+            raise subprocess.TimeoutExpired("git fetch", 180)
+        return {"state": "mergeado", "url": known_url}
+
+    monkeypatch.setattr(hosts.PlainHost, "mr_status", status)
+    merge_watch.check()
+    assert db.get_task(3)["state"] == "mergeada"
+    broken = db.get_task(1)
+    assert broken["state"] == "mr_aberto"
+    assert broken["last_error"].startswith("MR: nao consegui consultar o MR: TimeoutExpired")
+    merge_watch.check(only=1)                           # o botao nao estoura mais
+    assert db.one("SELECT COUNT(*) AS n FROM event WHERE msg LIKE 'MR: %'")["n"] == 1
+
+    # o MR volta a ser lido: o aviso do watcher sai do card
+    monkeypatch.setattr(hosts.PlainHost, "mr_status",
+                        lambda self, branch, known_url=None: {"state": "aberto", "url": None})
+    merge_watch.check(only=1)
+    assert db.get_task(1)["last_error"] is None
+
+
 def test_guard_flags_files_outside_areas(env, monkeypatch):
     runner.start(1, "terminal")
     task = wait_state(1, ("executando",))

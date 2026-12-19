@@ -504,6 +504,21 @@ def mark_mr(request: Request, op_id: int, mr_url: str = Form("")):
     return back(request)
 
 
+@app.post("/task/{op_id}/mergeada")
+def mark_merged(request: Request, op_id: int):
+    """Para quando o MR foi mergeado e o watcher nao consegue confirmar (squash merge
+    com o branch apagado e sem acesso a API, por exemplo)."""
+    op_id = db.lead_of(op_id)
+    with db.tx() as conn:
+        if db.get_task(op_id)["state"] != "mr_aberto":
+            flash(conn, op_id, "so uma task em MR aberto pode ser marcada como mergeada", "erro")
+            return back(request)
+        db.set_state(conn, op_id, "mergeada", "marcada como mergeada manualmente",
+                     merged_at=db.now(), alert=None, last_error=None)
+    scheduler.evaluate()
+    return back(request)
+
+
 @app.post("/task/{op_id}/modo")
 def set_task_mode(request: Request, op_id: int, modo: str = Form("")):
     op_id = db.lead_of(op_id)

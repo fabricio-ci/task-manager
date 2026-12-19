@@ -98,8 +98,10 @@ class GitLabHost(PlainHost):
         return None
 
     def mr_status(self, branch, known_url=None):
-        query = urllib.parse.urlencode({"source_branch": branch, "order_by": "updated_at",
-                                        "per_page": "5"})
+        # o MR mais novo do branch e o que vale: por updated_at, um MR antigo comentado
+        # depois passaria na frente do atual
+        query = urllib.parse.urlencode({"source_branch": branch, "order_by": "created_at",
+                                        "sort": "desc", "per_page": "5"})
         self.api_error = None
         mrs = self._api(f"merge_requests?{query}")
         if mrs is None:
