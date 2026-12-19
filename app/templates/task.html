@@ -43,6 +43,10 @@
     {% endif %}
     {% if lead.state == 'mr_aberto' %}
       <form method="post" action="/task/{{ lead.op_id }}/mr/verificar"><button title="Consulta o MR e o pipeline agora, sem esperar o próximo ciclo">Verificar MR e pipeline agora</button></form>
+      <form method="post" action="/task/{{ lead.op_id }}/mergeada" onsubmit="return confirm('Marcar a #{{ lead.op_id }} como mergeada? Use só se o MR já foi mergeado no host.')"><button class="ghost" title="Para quando o MR já foi mergeado e o Task Manager não consegue confirmar">Marcar como mergeada</button></form>
+    {% endif %}
+    {% if lead.state == 'mr_aberto' and lead.last_error %}
+      <p class="card-note bad"><span class="ic sm">error</span>{{ lead.last_error }}</p>
     {% endif %}
     {% if lead.state in ('executando', 'falhou') %}
       <form method="post" action="/task/{{ lead.op_id }}/mr-aberto" class="inline">

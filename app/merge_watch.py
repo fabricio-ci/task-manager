@@ -7,9 +7,15 @@ consultado; o estado dele e espelhado nos membros.
 """
 import hashlib
 import json
+import logging
 import re
 
 from . import config, db, gitutil, hosts, runner, users
+
+log = logging.getLogger(__name__)
+
+# prefixo do last_error escrito pelo watcher: so ele apaga o que ele mesmo escreveu
+PROBLEM = "MR: "
 
 
 def check(only=None):
@@ -25,16 +31,48 @@ def check(only=None):
         pcfg = config.project(cfg, t["project"])
         if not pcfg or not pcfg["path"]:
             continue
-        # consulta o host (git e API) e move o card com as credenciais do dono da task
-        with users.acting_as(users.get(t["owner_id"])):
-            host = hosts.for_project(pcfg, cfg)
-            st = host.mr_status(t["branch"], t["mr_url"])
-            _note_api(t["project"], host.api_error)
-            if st["state"] == "aberto":
-                st["conflito"] = gitutil.merge_conflicts(pcfg["path"], pcfg["base"], t["branch"])
-            _apply(t, st, cfg)
-            if st["state"] == "aberto":
-                auto_fix_pipeline(t["op_id"], pcfg, host, cfg)
+        # uma task com problema nao pode impedir a conferencia das outras
+        try:
+            _check_one(t, pcfg, cfg)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("conferencia do MR da #%s falhou", t["op_id"])
+            _note_problem(t, f"nao consegui consultar o MR: {type(exc).__name__}: {exc}")
+
+
+def _check_one(t, pcfg, cfg):
+    # consulta o host (git e API) e move o card com as credenciais do dono da task
+    with users.acting_as(users.get(t["owner_id"])):
+        host = hosts.for_project(pcfg, cfg)
+        st = host.mr_status(t["branch"], t["mr_url"])
+        _note_api(t["project"], host.api_error)
+        if st["state"] == "inexistente":
+            if t["state"] == "mr_aberto":
+                _note_problem(t, _not_found(t, host))
+            return
+        if st["state"] == "aberto":
+            st["conflito"] = gitutil.merge_conflicts(pcfg["path"], pcfg["base"], t["branch"])
+        _apply(t, st, cfg)
+        if st["state"] == "aberto":
+            auto_fix_pipeline(t["op_id"], pcfg, host, cfg)
+
+
+def _not_found(task, host):
+    """Por que o watcher nao consegue tirar a task de 'MR aberto'."""
+    why = (f"a API nao respondeu ({host.api_error}) e o branch {task['branch']} nao esta mais "
+           "no remote; squash merge so e visto pela API") if host.api_error else \
+        f"o host nao tem MR do branch {task['branch']}"
+    return (f"nao consegui confirmar o merge: {why}. Se o MR ja foi mergeado, "
+            "use \"Marcar como mergeada\"")
+
+
+def _note_problem(task, msg):
+    """Deixa o motivo no card (last_error) e na timeline, uma vez por motivo."""
+    msg = PROBLEM + msg
+    if task["last_error"] == msg:
+        return
+    with db.tx() as conn:
+        db.update_task(conn, task["op_id"], last_error=msg)
+        db.log_event(conn, task["op_id"], "alerta", msg)
 
 
 api_errors = {}     # projeto -> por que o pipeline dos MRs dele nao e monitorado
@@ -95,7 +133,7 @@ def _apply(task, st, cfg):
     with db.tx() as conn:
         if st["state"] == "mergeado":
             db.set_state(conn, op_id, "mergeada", "MR mergeado", mr_url=url,
-                         merged_at=db.now(), alert=None)
+                         merged_at=db.now(), alert=None, last_error=None)
         elif st["state"] == "fechado":
             db.set_state(conn, op_id, "falhou", "MR fechado sem merge", mr_url=url,
                          last_error="MR fechado sem merge")
@@ -104,6 +142,9 @@ def _apply(task, st, cfg):
             moved_to_review = True
         elif url != task["mr_url"]:
             db.update_task(conn, op_id, mr_url=url)
+        if st["state"] == "aberto" and (task["last_error"] or "").startswith(PROBLEM):
+            db.update_task(conn, op_id, last_error=None)    # o MR voltou a ser lido
+            db.log_event(conn, op_id, "info", "MR voltou a ser consultado normalmente")
         _apply_conflict(conn, task, st.get("conflito") if st["state"] == "aberto" else [])
         if "pipeline" in st:
             _apply_pipeline(conn, task, st["pipeline"] if st["state"] == "aberto" else None)
