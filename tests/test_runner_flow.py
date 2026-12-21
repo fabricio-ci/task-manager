@@ -814,6 +814,49 @@ def test_giving_up_on_a_pending_decision(env):
     assert task["state"] == "falhou" and task["perguntas"] is None
 
 
+def test_cancel_while_preparing_never_starts_the_agent(env, monkeypatch):
+    """Cancelar enquanto o worktree e criado: o agente nao pode subir depois."""
+    import threading
+    _scripted(env, [OK_REPLY], check=False)
+    entered, release = threading.Event(), threading.Event()
+    real = runner.prepare_worktree
+
+    def slow_prepare(*a, **kw):
+        entered.set()
+        release.wait(10)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(runner, "prepare_worktree", slow_prepare)
+    runner.start(1, "agente")
+    assert entered.wait(10)
+    runner.cancel(1)
+    assert db.get_task(1)["state"] == "falhou"
+    release.set()
+    _wait_idle()
+    assert db.get_task(1)["state"] == "falhou"
+    assert not (env["tmp"] / "calls.json").exists()
+    assert db.one("SELECT COUNT(*) AS n FROM run WHERE kind = 'agente'")["n"] == 0
+
+
+def test_merged_task_left_in_backlog_can_be_marked_by_hand(env):
+    """Task que acabou no backlog com o PR feito: "Marcar MR aberto" e o watcher fecha."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+    runner.start(1, "agente")
+    task = wait_state(1, ("mr_aberto", "falhou"))
+    _wait_idle()
+    with db.tx() as conn:
+        db.set_state(conn, 1, "backlog")
+    sh(env["repo"], "git", "fetch", "-q", "origin")
+    sh(env["repo"], "git", "merge", "-q", "--no-ff", "-m", "merge", f"origin/{task['branch']}")
+    sh(env["repo"], "git", "push", "-q", "origin", "HEAD:main")
+    client = TestClient(app)
+    assert 'action="/task/1/mr-aberto"' in client.get("/task/1").text
+    client.post("/task/1/mr-aberto", follow_redirects=False)
+    merge_watch.check()
+    assert db.get_task(1)["state"] == "mergeada"
+
+
 def test_post_from_another_site_is_refused(env):
     from fastapi.testclient import TestClient
     from app.main import app

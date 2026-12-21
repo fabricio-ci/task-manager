@@ -48,8 +48,8 @@
     {% if lead.state == 'mr_aberto' and lead.last_error %}
       <p class="card-note bad"><span class="ic sm">error</span>{{ lead.last_error }}</p>
     {% endif %}
-    {% if lead.state in ('executando', 'falhou') %}
-      <form method="post" action="/task/{{ lead.op_id }}/mr-aberto" class="inline">
+    {% if lead.state in ('executando', 'falhou') or (lead.state in ('backlog', 'fila') and lead.branch) %}
+      <form method="post" action="/task/{{ lead.op_id }}/mr-aberto" class="inline" title="Para quando o MR foi aberto (ou já mergeado) e o Task Manager não acompanhou: o próximo ciclo confere o MR e, se já foi mergeado, move para Mergeada">
         <input name="mr_url" placeholder="URL do MR (opcional)">
         <button>Marcar MR aberto</button>
       </form>
