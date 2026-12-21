@@ -34,6 +34,7 @@ RESULT_GRACE_S = 30
 _procs = {}          # op_id -> Popen do agente em execucao neste processo
 _followups = {}      # op_id -> estado de origem da task com pedido ao agente em andamento
 _active = set()      # op_ids com uma execucao em andamento (agente, verificacao ou entre os dois)
+_cancelled = set()   # op_ids cancelados com a execucao ainda em andamento: nada mais sobe
 _lock = threading.Lock()
 
 FOLLOWUP_STATES = ("mr_aberto", "falhou")
@@ -45,6 +46,22 @@ PIPELINE_FIX = ("O pipeline do MR falhou. Descubra a causa pelos logs dos jobs, 
 
 class RunError(Exception):
     pass
+
+
+def _register(op_id, proc):
+    """Guarda o processo para o "Cancelar" encontrar. Se a task foi cancelada antes de o
+    processo subir (ex.: durante a criacao do worktree), encerra-o na hora e devolve False."""
+    with _lock:
+        if op_id not in _cancelled:
+            _procs[op_id] = proc
+            return True
+    _kill_proc(proc)
+    return False
+
+
+def cancelled(op_id):
+    with _lock:
+        return op_id in _cancelled
 
 
 def is_live(op_id):
@@ -193,7 +210,7 @@ def followup(op_id, text, user=None):
     task = _adopt(task, user)
     _check_owner(task)
     with _lock:
-        if op_id in _followups:
+        if op_id in _followups or op_id in _active:
             raise RunError(f"task #{op_id} ja tem agente rodando")
         _followups[op_id] = task["state"]
     with db.tx() as conn:
@@ -255,6 +272,8 @@ def _return_state(op_id):
 
 
 def _fail(op_id, msg):
+    if cancelled(op_id):        # o "Cancelar" ja decidiu o estado da task
+        return
     state = _return_state(op_id)
     with db.tx() as conn:
         db.set_state(conn, op_id, state, msg, last_error=msg)
@@ -292,6 +311,7 @@ def group_areas(conn, lead_id):
 def _run(op_id, kind, text=None):
     with _lock:
         _active.add(op_id)
+        _cancelled.discard(op_id)
     # a thread inteira roda em nome do dono da task: OP, git e Claude com as credenciais dele
     owner = users.get((db.get_task(op_id) or {}).get("owner_id"))
     try:
@@ -308,6 +328,7 @@ def _run(op_id, kind, text=None):
     finally:
         with _lock:
             _active.discard(op_id)
+            _cancelled.discard(op_id)
 
 
 def _resume_context(op_id):
@@ -416,6 +437,8 @@ def _run_steps(op_id, kind):
     task = db.get_task(op_id)
     pcfg = config.project(cfg, task["project"])
     move_op(op_id, cfg["status"]["em_andamento"])
+    if cancelled(op_id):
+        return
     try:
         branch, wt = prepare_worktree(task, pcfg, cfg)
     except (gitutil.GitError, subprocess.TimeoutExpired) as exc:
@@ -499,6 +522,8 @@ def hook_settings(op_id):
 def _exec_agent(op_id, pcfg, wt, prompt, kind, resume):
     """Uma execucao do `claude -p` no worktree, lida ate o fim. Devolve o que ela disse
     (None se o processo nem iniciou; a task ja foi marcada)."""
+    if cancelled(op_id):
+        return None
     session_id = resume or str(uuid.uuid4())
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     with db.tx() as conn:
@@ -532,8 +557,12 @@ def _exec_agent(op_id, pcfg, wt, prompt, kind, resume):
             conn.execute("UPDATE run SET finished_at = ? WHERE id = ?", (db.now(), run_id))
         _fail(op_id, f"nao consegui iniciar o claude: {exc}")
         return None
-    with _lock:
-        _procs[op_id] = proc
+    if not _register(op_id, proc):      # cancelada enquanto o processo subia
+        proc.wait()
+        with db.tx() as conn:
+            conn.execute("UPDATE run SET finished_at = ?, pid = ? WHERE id = ?",
+                         (db.now(), proc.pid, run_id))
+        return None
     with db.tx() as conn:
         conn.execute("UPDATE run SET pid = ? WHERE id = ?", (proc.pid, run_id))
     proc.stdin.write(prompt)
@@ -705,8 +734,9 @@ def _run_tool(op_id, cmd, cwd, text, timeout):
                                 env=users.subprocess_env())
     except OSError as exc:
         return None, str(exc)
-    with _lock:
-        _procs[op_id] = proc
+    if not _register(op_id, proc):
+        proc.communicate()
+        return None, "cancelada"
     try:
         out, err = proc.communicate(text, timeout=timeout)
         code = proc.returncode
@@ -775,8 +805,9 @@ def run_check(op_id, pcfg, wt):
         except OSError as exc:
             reason = f"nao consegui rodar a verificacao: {exc}"
         else:
-            with _lock:
-                _procs[op_id] = proc        # "Cancelar" tambem encerra a verificacao
+            # "Cancelar" tambem encerra a verificacao
+            if not _register(op_id, proc):
+                proc.wait()
             try:
                 code = proc.wait(timeout=minutes * 60)
             except subprocess.TimeoutExpired:
@@ -947,6 +978,9 @@ def recover_interrupted():
 
 def cancel(op_id):
     state = _return_state(op_id)    # antes do kill: o _finish do agente morto nao decide
+    with _lock:
+        if op_id in _active:        # a thread ainda pode subir um processo: nao deixa
+            _cancelled.add(op_id)
     _kill(op_id)
     with db.tx() as conn:
         if state == "falhou":
